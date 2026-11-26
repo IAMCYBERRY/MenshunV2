@@ -1,5 +1,5 @@
 import pytest
-from django.test import TestCase
+from django.test import TestCase, Client
 from django.contrib.auth.models import Group
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -409,3 +409,70 @@ class TestCredentialTypeAPI:
         response = self.client.delete(url)
         
         assert response.status_code == status.HTTP_204_NO_CONTENT
+
+@pytest.mark.django_db
+class TestGetVaultEntryAjaxIDOR:
+    """
+    Regression tests for the AJAX endpoint `get_vault_entry`
+    (GET /ajax/vault-entry/<id>/get/, url name vault:ajax_get_vault_entry).
+
+    Guards against the IDOR documented in docs/pentest-lab-idor-vault-entry.md:
+    a Vault Viewer must NOT be able to read a vault entry owned by someone else,
+    even though the endpoint returns the plaintext password. The bug was an
+    ownership check incorrectly OR'd with a 'Vault Viewer' group membership
+    check, which let any Viewer bypass ownership entirely.
+    """
+
+    def setup_method(self):
+        # Session-auth (web UI) endpoint, so use the standard Django test client.
+        self.client = Client()
+
+        self.vault_admin_group = Group.objects.create(name='Vault Admin')
+        self.vault_editor_group = Group.objects.create(name='Vault Editor')
+        self.vault_viewer_group = Group.objects.create(name='Vault Viewer')
+
+        self.owner = CustomUserFactory(username='entry_owner')
+        self.other_viewer = CustomUserFactory(username='other_viewer')
+        self.other_viewer.groups.add(self.vault_viewer_group)
+
+        self.editor = CustomUserFactory(username='an_editor')
+        self.editor.groups.add(self.vault_editor_group)
+
+        # Entry owned by `owner`, NOT by `other_viewer`.
+        self.entry = VaultEntryFactory(owner=self.owner, password='SuperSecret123!')
+
+    def _get(self, entry_id):
+        return self.client.get(
+            reverse('vault:ajax_get_vault_entry', kwargs={'entry_id': entry_id})
+        )
+
+    def test_viewer_cannot_read_other_users_entry(self):
+        """A Vault Viewer must be denied an entry they do not own (the IDOR)."""
+        self.client.force_login(self.other_viewer)
+        response = self._get(self.entry.id)
+
+        assert response.status_code == 403
+        body = json.loads(response.content)
+        assert body['success'] is False
+        # The plaintext password must never be disclosed on a denied request.
+        assert 'SuperSecret123!' not in response.content.decode()
+
+    def test_owner_can_read_own_entry(self):
+        """The owner can still read their own entry (no regression)."""
+        self.client.force_login(self.owner)
+        response = self._get(self.entry.id)
+
+        assert response.status_code == 200
+        body = json.loads(response.content)
+        assert body['success'] is True
+        assert body['data']['password'] == 'SuperSecret123!'
+
+    def test_editor_can_read_any_entry(self):
+        """A Vault Editor can read entries they don't own (no regression)."""
+        self.client.force_login(self.editor)
+        response = self._get(self.entry.id)
+
+        assert response.status_code == 200
+        body = json.loads(response.content)
+        assert body['success'] is True
+        assert body['data']['password'] == 'SuperSecret123!'

@@ -518,7 +518,7 @@ def get_vault_entry(request, entry_id):
         user_groups = request.user.groups.values_list('name', flat=True)
         if not (request.user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups):
             # Viewers can only see their own entries
-            if vault_entry.owner != request.user and 'Vault Viewer' not in user_groups:
+            if vault_entry.owner != request.user:
                 return JsonResponse({
                     'success': False,
                     'error': 'You do not have permission to view this vault entry.'
