@@ -38,32 +38,19 @@ class VaultPermission(permissions.BasePermission):
         return False
     
     def has_object_permission(self, request, view, obj):
+        # Object-level access is governed by the entry's VAULT, not by group
+        # membership (decision §6.2 in docs/tracking-user-types-and-vaults.md).
+        # Groups gate *capabilities* in has_permission above; vault ownership /
+        # shares / superuser-for-standard govern *visibility* here. This is the
+        # single source of truth — keeping access in one place is deliberate
+        # (the earlier IDOR came from group checks scattered across endpoints).
         if not request.user.is_authenticated:
             return False
-        
-        # Superusers have all permissions
-        if request.user.is_superuser:
-            return True
-        
-        user_groups = request.user.groups.values_list('name', flat=True)
-        
-        # Vault Admin has access to all entries
-        if Roles.ADMIN in user_groups:
-            return True
 
-        # Vault Editor can view/edit all entries but only delete their own
-        if Roles.EDITOR in user_groups:
-            if view.action == 'destroy':
-                return obj.owner == request.user
-            return True
-
-        # Vault Viewer can only view entries they own
-        if Roles.VIEWER in user_groups:
-            if view.action in ['update', 'partial_update', 'destroy']:
-                return False
-            return obj.owner == request.user
-
-        return False
+        if view.action in ['update', 'partial_update', 'destroy']:
+            return obj.can_edit(request.user)
+        # list / retrieve / password / access_logs
+        return obj.can_view(request.user)
 
 
 class CredentialTypePermission(permissions.BasePermission):

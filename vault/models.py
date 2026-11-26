@@ -391,6 +391,23 @@ class VaultEntry(models.Model):
             self.vault = Vault.ensure_private_vault(self.owner)
         super().save(*args, **kwargs)
 
+    def can_view(self, user):
+        """
+        Whether `user` may view this entry. Governed by the entry's vault
+        (single source of truth). Falls back to owner-only if the entry somehow
+        has no vault (legacy rows are backfilled, but be defensive).
+        """
+        if self.vault_id:
+            return self.vault.can_view(user)
+        uid = getattr(user, 'id', None)
+        return self.owner_id == uid or bool(getattr(user, 'is_superuser', False))
+
+    def can_edit(self, user):
+        """Whether `user` may modify/delete this entry (vault EDIT permission)."""
+        if self.vault_id:
+            return self.vault.can_edit(user)
+        return self.owner_id == getattr(user, 'id', None)
+
     def soft_delete(self, user=None):
         """Soft delete the vault entry"""
         self.is_deleted = True

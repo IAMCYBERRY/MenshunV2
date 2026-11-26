@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 import json
 
-from .models import CustomUser, CredentialType, VaultEntry
+from .models import CustomUser, CredentialType, VaultEntry, Vault, VaultShare
 from .test_models import CustomUserFactory, CredentialTypeFactory, VaultEntryFactory
 
 
@@ -216,26 +216,48 @@ class TestVaultEntryAPI:
         assert response.status_code == status.HTTP_403_FORBIDDEN
     
     def test_update_vault_entry_as_editor(self):
-        """Test updating a vault entry as editor"""
+        """
+        An editor can update an entry in a vault they can EDIT (here, their own).
+        Access is governed by the vault, not group membership.
+        """
+        own_entry = VaultEntryFactory(
+            owner=self.editor_user, credential_type=self.credential_type
+        )
         self.authenticate_user(self.editor_user)
-        
-        url = reverse('vault:vaultentry-detail', kwargs={'pk': self.vault_entry.pk})
+
+        url = reverse('vault:vaultentry-detail', kwargs={'pk': own_entry.pk})
         data = {
             'name': 'Updated Entry Name',
-            'username': self.vault_entry.username,
-            'password': self.vault_entry.password,
+            'username': own_entry.username,
+            'password': own_entry.password,
             'credential_type_id': self.credential_type.id
         }
-        
+
         response = self.client.put(url, data)
-        
+
         assert response.status_code == status.HTTP_200_OK
         assert response.data['name'] == 'Updated Entry Name'
-        
-        # Verify update in database
+
+        own_entry.refresh_from_db()
+        assert own_entry.name == 'Updated Entry Name'
+        assert own_entry.updated_by == self.editor_user
+
+    def test_editor_cannot_update_entry_in_others_private_vault(self):
+        """
+        New model: an editor has NO access to another user's private vault, so
+        cannot update an entry in it (admin_user owns self.vault_entry).
+        """
+        self.authenticate_user(self.editor_user)
+        url = reverse('vault:vaultentry-detail', kwargs={'pk': self.vault_entry.pk})
+        response = self.client.put(url, {
+            'name': 'Hacked',
+            'username': 'x',
+            'password': 'y',
+            'credential_type_id': self.credential_type.id,
+        })
+        assert response.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
         self.vault_entry.refresh_from_db()
-        assert self.vault_entry.name == 'Updated Entry Name'
-        assert self.vault_entry.updated_by == self.editor_user
+        assert self.vault_entry.name != 'Hacked'
     
     def test_delete_vault_entry_as_admin(self):
         """Test deleting a vault entry as admin"""
@@ -467,12 +489,76 @@ class TestGetVaultEntryAjaxIDOR:
         assert body['success'] is True
         assert body['data']['password'] == 'SuperSecret123!'
 
-    def test_editor_can_read_any_entry(self):
-        """A Vault Editor can read entries they don't own (no regression)."""
+    def test_editor_cannot_read_entry_in_others_private_vault(self):
+        """
+        Under the vault model, a Vault Editor group has no access to another
+        user's PRIVATE vault. The default entry lives in the owner's private
+        vault, so an editor who is not the owner (and has no share) is denied.
+        (Access is governed by the vault now, not group membership.)
+        """
         self.client.force_login(self.editor)
         response = self._get(self.entry.id)
 
-        assert response.status_code == 200
-        body = json.loads(response.content)
-        assert body['success'] is True
-        assert body['data']['password'] == 'SuperSecret123!'
+        assert response.status_code == 403
+        assert 'SuperSecret123!' not in response.content.decode()
+
+
+@pytest.mark.django_db
+class TestVaultScopedAjaxAccess:
+    """
+    Phase B: the AJAX get_vault_entry endpoint grants access based on the
+    entry's vault (ownership / shares / superuser-for-standard), not groups.
+    """
+
+    def setup_method(self):
+        self.client = Client()
+        self.owner = CustomUserFactory(username='sv_owner')
+        self.shared = CustomUserFactory(username='sv_shared')
+        self.stranger = CustomUserFactory(username='sv_stranger')
+        self.admin = CustomUserFactory(username='sv_admin', is_superuser=True, is_staff=True)
+
+        # A standard vault owned by `owner`, with one entry, VIEW-shared with `shared`.
+        self.sv = Vault.objects.create(
+            owner=self.owner, kind=Vault.KIND_STANDARD, name='Shared Team Vault'
+        )
+        VaultShare.objects.create(
+            vault=self.sv, shared_with=self.shared, permission=Vault.PERMISSION_VIEW
+        )
+        self.std_entry = VaultEntryFactory(
+            owner=self.owner, vault=self.sv, password='StdSecret!1'
+        )
+        # An entry in the owner's PRIVATE vault.
+        self.priv_entry = VaultEntryFactory(
+            owner=self.owner, vault=Vault.ensure_private_vault(self.owner),
+            password='PrivSecret!1'
+        )
+
+    def _get(self, entry_id):
+        return self.client.get(
+            reverse('vault:ajax_get_vault_entry', kwargs={'entry_id': entry_id})
+        )
+
+    def test_owner_reads_standard_entry(self):
+        self.client.force_login(self.owner)
+        assert self._get(self.std_entry.id).status_code == 200
+
+    def test_view_shared_user_reads_standard_entry(self):
+        self.client.force_login(self.shared)
+        r = self._get(self.std_entry.id)
+        assert r.status_code == 200
+        assert json.loads(r.content)['data']['password'] == 'StdSecret!1'
+
+    def test_stranger_denied_standard_entry(self):
+        self.client.force_login(self.stranger)
+        assert self._get(self.std_entry.id).status_code == 403
+
+    def test_superadmin_reads_standard_entry(self):
+        self.client.force_login(self.admin)
+        assert self._get(self.std_entry.id).status_code == 200
+
+    def test_superadmin_denied_private_entry(self):
+        """The core guarantee at the endpoint layer."""
+        self.client.force_login(self.admin)
+        r = self._get(self.priv_entry.id)
+        assert r.status_code == 403
+        assert 'PrivSecret!1' not in r.content.decode()

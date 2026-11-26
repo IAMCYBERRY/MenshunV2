@@ -18,7 +18,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 import json
 import logging
 
-from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret
+from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret, Vault
 from .audit import AuditLogger, run_sentinel_async
 from .sentinel_integration import get_sentinel_service
 from .forms import VaultEntryForm, CredentialTypeForm
@@ -43,25 +43,19 @@ class VaultEntryViewSet(viewsets.ModelViewSet):
     ordering = ['-updated_at']
     
     def get_queryset(self):
-        """Filter queryset based on user permissions"""
-        queryset = VaultEntry.objects.filter(is_deleted=False).select_related(
-            'credential_type', 'owner', 'created_by', 'updated_by'
+        """
+        Scope entries to the vaults the user can see. Visibility comes from
+        Vault.visible_to (ownership + shares + superuser-for-standard), never
+        from group membership — the groups are a capability layer enforced by
+        VaultPermission, not a visibility layer (see docs tracking §6.2).
+        """
+        user = self.request.user
+        visible_vaults = Vault.objects.visible_to(user)
+        return VaultEntry.objects.filter(
+            is_deleted=False, vault__in=visible_vaults
+        ).select_related(
+            'credential_type', 'owner', 'created_by', 'updated_by', 'vault'
         )
-        
-        if self.request.user.is_superuser:
-            return queryset
-        
-        user_groups = self.request.user.groups.values_list('name', flat=True)
-        
-        if 'Vault Admin' in user_groups or 'Vault Editor' in user_groups:
-            # Admin and Editor can see all entries
-            return queryset
-        elif 'Vault Viewer' in user_groups:
-            # Viewer can only see their own entries
-            return queryset.filter(owner=self.request.user)
-        else:
-            # No access
-            return queryset.none()
     
     def get_serializer_class(self):
         """Use different serializers for list and detail views"""
@@ -221,20 +215,20 @@ def vault_entries_view(request):
     user = request.user
     user_groups = user.groups.values_list('name', flat=True)
     
-    # Same permission logic as dashboard
-    if user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups:
-        vault_entries = VaultEntry.objects.filter(is_deleted=False).select_related(
-            'credential_type', 'owner'
-        )
-        can_edit = True
-    elif 'Vault Viewer' in user_groups:
-        vault_entries = VaultEntry.objects.filter(
-            owner=user, is_deleted=False
-        ).select_related('credential_type', 'owner')
-        can_edit = False
-    else:
-        vault_entries = VaultEntry.objects.none()
-        can_edit = False
+    # Scope entries to the vaults this user can see (ownership + shares +
+    # superuser-for-standard; private vaults stay owner-only). Group membership
+    # no longer widens visibility — see docs tracking §6.2.
+    visible_vaults = Vault.objects.visible_to(user)
+    vault_entries = VaultEntry.objects.filter(
+        is_deleted=False, vault__in=visible_vaults
+    ).select_related('credential_type', 'owner', 'vault')
+    # can_edit is a UI hint for showing edit/delete affordances; the server
+    # still enforces per-entry EDIT via can_edit() on every mutating endpoint.
+    can_edit = (
+        user.is_superuser
+        or 'Vault Admin' in user_groups
+        or 'Vault Editor' in user_groups
+    )
     
     # Apply filters
     search = request.GET.get('search', '')
@@ -431,20 +425,17 @@ def update_vault_entry(request, entry_id):
     try:
         # Get the vault entry
         vault_entry = get_object_or_404(VaultEntry, id=entry_id, is_deleted=False)
-        
-        # Check permissions
-        user_groups = request.user.groups.values_list('name', flat=True)
-        if not (request.user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups):
-            # Viewers can only edit their own entries (if allowed)
-            if vault_entry.owner != request.user:
-                return JsonResponse({
-                    'success': False,
-                    'error': 'You do not have permission to edit this vault entry.'
-                }, status=403)
-        
+
+        # Editing requires EDIT on the entry's vault (owner, EDIT-share, etc.).
+        if not vault_entry.can_edit(request.user):
+            return JsonResponse({
+                'success': False,
+                'error': 'You do not have permission to edit this vault entry.'
+            }, status=403)
+
         # Parse JSON data
         data = json.loads(request.body)
-        
+
         # Create form with the data and existing instance
         form = VaultEntryForm(data, instance=vault_entry)
         
@@ -513,17 +504,15 @@ def get_vault_entry(request, entry_id):
     try:
         # Get the vault entry
         vault_entry = get_object_or_404(VaultEntry, id=entry_id, is_deleted=False)
-        
-        # Check permissions
-        user_groups = request.user.groups.values_list('name', flat=True)
-        if not (request.user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups):
-            # Viewers can only see their own entries
-            if vault_entry.owner != request.user:
-                return JsonResponse({
-                    'success': False,
-                    'error': 'You do not have permission to view this vault entry.'
-                }, status=403)
-        
+
+        # Access is governed by the entry's vault (single source of truth).
+        # Private vaults are owner-only, Super Admin included.
+        if not vault_entry.can_view(request.user):
+            return JsonResponse({
+                'success': False,
+                'error': 'You do not have permission to view this vault entry.'
+            }, status=403)
+
         # Log vault entry view (for audit)
         vault_entry.record_access(request.user)
         
@@ -581,13 +570,13 @@ def delete_vault_entry(request, entry_id):
     try:
         # Get the vault entry
         vault_entry = get_object_or_404(VaultEntry, id=entry_id, is_deleted=False)
-        
-        # Check permissions - only admins can delete
-        user_groups = request.user.groups.values_list('name', flat=True)
-        if not (request.user.is_superuser or 'Vault Admin' in user_groups):
+
+        # Deleting requires EDIT on the entry's vault. Note Super Admin only has
+        # VIEW on other users' standard vaults, so cannot delete their entries.
+        if not vault_entry.can_edit(request.user):
             return JsonResponse({
                 'success': False,
-                'error': 'You do not have permission to delete vault entries.'
+                'error': 'You do not have permission to delete this vault entry.'
             }, status=403)
         
         # Capture entry name before deletion
