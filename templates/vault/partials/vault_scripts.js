@@ -51,22 +51,56 @@ function togglePasswordVisibility(formId) {
     }
 }
 
+// Returns an unbiased random integer in [0, max) using the browser CSPRNG,
+// rejection-sampling to avoid the modulo bias that Math.random()-based
+// generators suffer from.
+function secureRandomInt(max) {
+    const limit = Math.floor(0xFFFFFFFF / max) * max;
+    const buf = new Uint32Array(1);
+    let x;
+    do {
+        crypto.getRandomValues(buf);
+        x = buf[0];
+    } while (x >= limit);
+    return x % max;
+}
+
+// Generate a strong password following current best practices:
+//  - cryptographically secure randomness (crypto.getRandomValues, not Math.random)
+//  - 20 characters (comfortably above the 12-16 char minimums NIST / OWASP cite)
+//  - guaranteed to include at least one lowercase, uppercase, digit and symbol
+//  - excludes visually ambiguous characters (I l 1 | O 0 etc.) to cut transcription errors
+//  - final character order shuffled so the guaranteed characters aren't positional
 function generatePassword(formId) {
     const form = document.getElementById(formId);
     const passwordInput = form.querySelector('input[name="password"]');
-    
-    // Generate a secure password
-    const length = 16;
-    const charset = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*';
-    let password = '';
-    
-    for (let i = 0; i < length; i++) {
-        password += charset.charAt(Math.floor(Math.random() * charset.length));
+
+    const length = 20;
+    const groups = {
+        lower: 'abcdefghijkmnpqrstuvwxyz',   // no l
+        upper: 'ABCDEFGHJKLMNPQRSTUVWXYZ',   // no I, O
+        digit: '23456789',                    // no 0, 1
+        symbol: '!@#$%^&*()-_=+[]{};:,.?'     // no quotes/backslash/pipe/space
+    };
+    const all = Object.values(groups).join('');
+
+    // Guarantee one character from each required class first.
+    const chars = Object.values(groups).map(set => set[secureRandomInt(set.length)]);
+
+    // Fill the remainder from the full pool.
+    for (let i = chars.length; i < length; i++) {
+        chars.push(all[secureRandomInt(all.length)]);
     }
-    
-    passwordInput.value = password;
-    passwordInput.type = 'text'; // Show generated password
-    
+
+    // Fisher-Yates shuffle so the guaranteed characters aren't always up front.
+    for (let i = chars.length - 1; i > 0; i--) {
+        const j = secureRandomInt(i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+
+    passwordInput.value = chars.join('');
+    passwordInput.type = 'text'; // Reveal the generated password so the user can see it
+
     // Update toggle icon
     const toggleIcon = form.querySelector('#passwordToggleIcon') || form.querySelector('.ph-eye, .ph-eye-slash');
     if (toggleIcon) toggleIcon.className = 'ph ph-eye-slash';

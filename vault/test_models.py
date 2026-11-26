@@ -98,15 +98,17 @@ class TestCredentialType:
     
     def test_create_credential_type(self):
         """Test creating a credential type"""
-        cred_type = CredentialTypeFactory(name="Database")
+        # Use a name not in the default-seeded set (migration 0011) so the
+        # unique-name constraint doesn't collide with shipped defaults.
+        cred_type = CredentialTypeFactory(name="Custom Test Type")
         assert cred_type.pk is not None
-        assert cred_type.name == "Database"
+        assert cred_type.name == "Custom Test Type"
         assert cred_type.is_deleted is False
     
     def test_credential_type_str(self):
         """Test string representation"""
-        cred_type = CredentialTypeFactory(name="API Key")
-        assert str(cred_type) == "API Key"
+        cred_type = CredentialTypeFactory(name="Custom API Key Type")
+        assert str(cred_type) == "Custom API Key Type"
     
     def test_soft_delete_credential_type(self):
         """Test soft deleting a credential type"""
@@ -143,9 +145,9 @@ class TestVaultEntry:
     
     def test_vault_entry_str(self):
         """Test string representation"""
-        cred_type = CredentialTypeFactory(name="Database")
+        cred_type = CredentialTypeFactory(name="Custom DB Type")
         entry = VaultEntryFactory(name="Production DB", credential_type=cred_type)
-        assert str(entry) == "Production DB (Database)"
+        assert str(entry) == "Production DB (Custom DB Type)"
     
     def test_soft_delete_vault_entry(self):
         """Test soft deleting a vault entry"""
