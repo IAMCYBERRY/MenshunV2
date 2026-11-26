@@ -3,7 +3,7 @@ from django.test import TestCase
 from django.contrib.auth.models import Group
 from django.utils import timezone
 from factory import django, Faker, SubFactory
-from .models import CustomUser, CredentialType, VaultEntry, VaultAccessLog
+from .models import CustomUser, CredentialType, VaultEntry, VaultAccessLog, Vault, VaultShare
 
 
 class CustomUserFactory(django.DjangoModelFactory):
@@ -305,3 +305,113 @@ class TestModelRelationships:
         entry.delete()
         
         assert VaultAccessLog.objects.filter(pk=log.pk).count() == 0
+
+@pytest.mark.django_db
+class TestVaultAccess:
+    """
+    Access rules for the Vault container model (Phase A).
+    See docs/tracking-user-types-and-vaults.md §4-§6.
+    """
+
+    def _superuser(self):
+        return CustomUserFactory(username='root', is_superuser=True, is_staff=True)
+
+    def test_new_user_gets_a_private_vault(self):
+        """The post_save signal auto-creates exactly one private vault."""
+        user = CustomUserFactory()
+        privs = Vault.objects.filter(owner=user, kind=Vault.KIND_PRIVATE)
+        assert privs.count() == 1
+
+    def test_only_one_active_private_vault_per_user(self):
+        """The unique constraint / ensure_private_vault keep it idempotent."""
+        user = CustomUserFactory()
+        v1 = Vault.ensure_private_vault(user)
+        v2 = Vault.ensure_private_vault(user)
+        assert v1.pk == v2.pk
+        assert Vault.objects.filter(owner=user, kind=Vault.KIND_PRIVATE,
+                                    is_deleted=False).count() == 1
+
+    def test_private_vault_owner_has_edit(self):
+        user = CustomUserFactory()
+        priv = Vault.ensure_private_vault(user)
+        assert priv.permission_for(user) == Vault.PERMISSION_EDIT
+        assert priv.can_edit(user) is True
+
+    def test_private_vault_invisible_to_other_user(self):
+        owner = CustomUserFactory()
+        other = CustomUserFactory()
+        priv = Vault.ensure_private_vault(owner)
+        assert priv.permission_for(other) is None
+        assert priv.can_view(other) is False
+
+    def test_private_vault_invisible_to_super_admin(self):
+        """The core guarantee: Super Admin cannot see anyone's private vault."""
+        owner = CustomUserFactory()
+        admin = self._superuser()
+        priv = Vault.ensure_private_vault(owner)
+        assert priv.permission_for(admin) is None
+        assert priv.can_view(admin) is False
+        assert priv.id not in set(
+            Vault.objects.visible_to(admin).values_list('id', flat=True)
+        )
+
+    def test_standard_vault_owner_edit_and_superuser_view(self):
+        owner = CustomUserFactory()
+        admin = self._superuser()
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team')
+        assert sv.permission_for(owner) == Vault.PERMISSION_EDIT
+        # Super Admin sees every standard vault (view-level).
+        assert sv.permission_for(admin) == Vault.PERMISSION_VIEW
+
+    def test_standard_vault_share_view_and_edit(self):
+        owner = CustomUserFactory()
+        viewer = CustomUserFactory()
+        editor = CustomUserFactory()
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team')
+        VaultShare.objects.create(vault=sv, shared_with=viewer, permission=Vault.PERMISSION_VIEW)
+        VaultShare.objects.create(vault=sv, shared_with=editor, permission=Vault.PERMISSION_EDIT)
+        assert sv.permission_for(viewer) == Vault.PERMISSION_VIEW
+        assert sv.permission_for(editor) == Vault.PERMISSION_EDIT
+        assert sv.can_edit(viewer) is False
+        assert sv.can_edit(editor) is True
+
+    def test_permission_is_highest_wins(self):
+        """A VIEW share + superuser VIEW shouldn't downgrade an EDIT share."""
+        owner = CustomUserFactory()
+        admin = self._superuser()
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team')
+        # Even though super admin also gets VIEW globally, an EDIT share wins.
+        VaultShare.objects.create(vault=sv, shared_with=admin, permission=Vault.PERMISSION_EDIT)
+        assert sv.permission_for(admin) == Vault.PERMISSION_EDIT
+
+    def test_cannot_share_private_vault(self):
+        from django.core.exceptions import ValidationError
+        owner = CustomUserFactory()
+        other = CustomUserFactory()
+        priv = Vault.ensure_private_vault(owner)
+        with pytest.raises(ValidationError):
+            VaultShare(vault=priv, shared_with=other).save()
+
+    def test_visible_to_scopes_correctly(self):
+        owner = CustomUserFactory()
+        shared_user = CustomUserFactory()
+        stranger = CustomUserFactory()
+        priv = Vault.ensure_private_vault(owner)
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team')
+        VaultShare.objects.create(vault=sv, shared_with=shared_user, permission=Vault.PERMISSION_VIEW)
+
+        owner_ids = set(Vault.objects.visible_to(owner).values_list('id', flat=True))
+        shared_ids = set(Vault.objects.visible_to(shared_user).values_list('id', flat=True))
+        stranger_ids = set(Vault.objects.visible_to(stranger).values_list('id', flat=True))
+
+        assert {priv.id, sv.id} <= owner_ids
+        assert sv.id in shared_ids and priv.id not in shared_ids
+        assert sv.id not in stranger_ids and priv.id not in stranger_ids
+
+    def test_vault_entry_defaults_to_owners_private_vault(self):
+        """An entry created without a vault lands in the owner's private vault."""
+        owner = CustomUserFactory()
+        entry = VaultEntryFactory(owner=owner, vault=None)
+        assert entry.vault is not None
+        assert entry.vault.kind == Vault.KIND_PRIVATE
+        assert entry.vault.owner_id == owner.id

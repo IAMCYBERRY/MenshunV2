@@ -85,6 +85,239 @@ class CredentialType(models.Model):
         ordering = ['name']
 
 
+class VaultQuerySet(models.QuerySet):
+    """Queryset helpers that centralize vault visibility rules."""
+
+    def active(self):
+        return self.filter(is_deleted=False)
+
+    def visible_to(self, user):
+        """
+        Return the vaults `user` is allowed to view.
+
+        This is the single source of truth for vault visibility — views and
+        permission classes should go through this (or ``Vault.permission_for``)
+        rather than re-deriving access with ad-hoc filters. Keeping it in one
+        place is deliberate: the earlier IDOR came from access logic duplicated
+        and subtly diverging across endpoints.
+
+        Rules:
+          - A user always sees their own vaults (private + standard).
+          - Standard vaults shared directly with the user (VaultShare).
+          - Super Admin sees every standard vault, but NEVER another user's
+            private vault.
+        """
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return self.none()
+
+        cond = models.Q(owner=user)
+        cond |= models.Q(kind=Vault.KIND_STANDARD, shares__shared_with=user)
+        if user.is_superuser:
+            cond |= models.Q(kind=Vault.KIND_STANDARD)
+        # (collection-granted access is folded in here in Phase C2)
+        return self.filter(is_deleted=False).filter(cond).distinct()
+
+
+class Vault(models.Model):
+    """
+    A container that groups credentials (VaultEntry rows).
+
+    Every user owns exactly one PRIVATE vault (visible only to them, Super Admin
+    included — see permission_for) plus any number of STANDARD vaults they
+    create, which can be shared with other users via VaultShare.
+    """
+    KIND_PRIVATE = 'PRIVATE'
+    KIND_STANDARD = 'STANDARD'
+    KIND_CHOICES = [
+        (KIND_PRIVATE, 'Private'),
+        (KIND_STANDARD, 'Standard'),
+    ]
+
+    # Permission levels a user can hold on a vault, lowest to highest.
+    PERMISSION_VIEW = 'VIEW'
+    PERMISSION_EDIT = 'EDIT'
+    _PERM_RANK = {None: 0, PERMISSION_VIEW: 1, PERMISSION_EDIT: 2}
+
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, null=True)
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=KIND_STANDARD)
+    owner = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.CASCADE,
+        related_name='vaults'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_vaults'
+    )
+    updated_by = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_vaults'
+    )
+
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(blank=True, null=True)
+    deleted_by = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='deleted_vaults'
+    )
+
+    objects = VaultQuerySet.as_manager()
+
+    class Meta:
+        db_table = 'vault_vault'
+        ordering = ['name']
+        constraints = [
+            # One (non-deleted) private vault per user.
+            models.UniqueConstraint(
+                fields=['owner'],
+                condition=models.Q(kind='PRIVATE', is_deleted=False),
+                name='unique_active_private_vault_per_owner',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()})"
+
+    @property
+    def is_private(self):
+        return self.kind == self.KIND_PRIVATE
+
+    @classmethod
+    def _max_perm(cls, a, b):
+        return a if cls._PERM_RANK[a] >= cls._PERM_RANK[b] else b
+
+    def permission_for(self, user):
+        """
+        Highest permission `user` holds on this vault: 'EDIT', 'VIEW', or None.
+
+        None means no access at all. Private vaults resolve to None for everyone
+        except the owner — Super Admin included.
+        """
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return None
+        if self.is_deleted:
+            return None
+
+        # Owner has full control of their own vault.
+        if self.owner_id == user.id:
+            return self.PERMISSION_EDIT
+
+        # Private vaults are owner-only. No share, superuser, or collection can
+        # ever grant access to someone else's private vault.
+        if self.kind == self.KIND_PRIVATE:
+            return None
+
+        # Standard vault, not owned by this user.
+        best = None
+        share = self.shares.filter(shared_with=user).first()
+        if share:
+            best = self._max_perm(best, share.permission)
+        if user.is_superuser:
+            best = self._max_perm(best, self.PERMISSION_VIEW)
+        # (collection-granted access folded in here in Phase C2)
+        return best
+
+    def can_view(self, user):
+        return self.permission_for(user) is not None
+
+    def can_edit(self, user):
+        return self.permission_for(user) == self.PERMISSION_EDIT
+
+    @classmethod
+    def ensure_private_vault(cls, user):
+        """Return the user's private vault, creating it if absent. Idempotent."""
+        vault, _ = cls.objects.get_or_create(
+            owner=user,
+            kind=cls.KIND_PRIVATE,
+            is_deleted=False,
+            defaults={'name': 'Private', 'created_by': user},
+        )
+        return vault
+
+    def soft_delete(self, user=None):
+        self.is_deleted = True
+        self.deleted_at = timezone.now()
+        if user:
+            self.deleted_by = user
+        self.save()
+
+    def restore(self):
+        self.is_deleted = False
+        self.deleted_at = None
+        self.deleted_by = None
+        self.save()
+
+
+class VaultShare(models.Model):
+    """
+    Grants a user access to another user's STANDARD vault. Private vaults can
+    never be shared.
+    """
+    PERMISSION_VIEW = Vault.PERMISSION_VIEW
+    PERMISSION_EDIT = Vault.PERMISSION_EDIT
+    PERMISSION_CHOICES = [
+        (PERMISSION_VIEW, 'View'),
+        (PERMISSION_EDIT, 'Edit'),
+    ]
+
+    vault = models.ForeignKey(
+        Vault,
+        on_delete=models.CASCADE,
+        related_name='shares'
+    )
+    shared_with = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.CASCADE,
+        related_name='vault_shares'
+    )
+    permission = models.CharField(
+        max_length=10, choices=PERMISSION_CHOICES, default=PERMISSION_VIEW
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        'CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_vault_shares'
+    )
+
+    class Meta:
+        db_table = 'vault_vaultshare'
+        unique_together = ('vault', 'shared_with')
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.vault_id and self.vault.kind == Vault.KIND_PRIVATE:
+            raise ValidationError('Private vaults cannot be shared.')
+        if self.vault_id and self.shared_with_id == self.vault.owner_id:
+            raise ValidationError("A vault cannot be shared with its own owner.")
+
+    def save(self, *args, **kwargs):
+        # Guard at the data layer too, so a private vault can never be shared
+        # even if a caller skips form validation.
+        if self.vault.kind == Vault.KIND_PRIVATE:
+            from django.core.exceptions import ValidationError
+            raise ValidationError('Private vaults cannot be shared.')
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.vault.name} -> {self.shared_with} ({self.permission})"
+
+
 class VaultEntry(models.Model):
     """
     Stored credentials with metadata
@@ -93,13 +326,21 @@ class VaultEntry(models.Model):
     username = models.CharField(max_length=255)
     password = EncryptedCharField()  # Encrypted at rest with FIELD_ENCRYPTION_KEY
     credential_type = models.ForeignKey(
-        CredentialType, 
+        CredentialType,
         on_delete=models.PROTECT,
         related_name='vault_entries'
     )
+    # The vault this credential lives in. Backfilled to each owner's private
+    # vault in migration 0012; non-null thereafter.
+    vault = models.ForeignKey(
+        'Vault',
+        on_delete=models.CASCADE,
+        related_name='entries',
+        null=True,
+    )
     owner = models.ForeignKey(
-        'CustomUser', 
-        on_delete=models.CASCADE, 
+        'CustomUser',
+        on_delete=models.CASCADE,
         related_name='vault_entries'
     )
     url = models.URLField(blank=True, null=True)
@@ -140,6 +381,15 @@ class VaultEntry(models.Model):
     admin_account_type = models.CharField(max_length=50, blank=True, null=True)  # e.g., 'Entra_admin', 'Proxmox_admin'
     source_integration = models.CharField(max_length=50, blank=True, null=True)  # e.g., 'Entra', 'Proxmox'
     tags = models.JSONField(default=list, blank=True)  # Additional flexible tagging
+
+    def save(self, *args, **kwargs):
+        # Every entry must live in a vault. If a caller doesn't specify one,
+        # default to the owner's private vault (created on demand). This keeps
+        # the legacy create paths (AJAX create, create_admin_account) working
+        # until the UI lets users pick a vault explicitly.
+        if self.vault_id is None and self.owner_id:
+            self.vault = Vault.ensure_private_vault(self.owner)
+        super().save(*args, **kwargs)
 
     def soft_delete(self, user=None):
         """Soft delete the vault entry"""
