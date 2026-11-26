@@ -886,3 +886,44 @@ class TestFollowupEndpoints:
         assert r.status_code == 200, r.content
         u = CustomUser.objects.get(username='fu_new')
         assert u.manager_id == self.owner.id and u.org_role == 'MANAGER'
+
+
+@pytest.mark.django_db
+class TestCloudAdminsFilter:
+    """Cloud Admins must list real admin-creation events, not ordinary users."""
+
+    def setup_method(self):
+        from .models import SystemAuditLog
+        self.SystemAuditLog = SystemAuditLog
+        self.client = Client()
+        self.admin = CustomUserFactory(username='ca_admin', is_superuser=True, is_staff=True)
+
+    def _get(self):
+        self.client.force_login(self.admin)
+        r = self.client.get(reverse('vault:ajax_cloud_admins'))
+        return r, json.loads(r.content)
+
+    def test_user_create_does_not_appear_as_admin(self):
+        # An ordinary user-creation audit event (what create_user logs).
+        self.SystemAuditLog.log(
+            category='USER', action='USER_CREATE', user=self.admin,
+            description='User carol created by admin', success=True,
+        )
+        r, body = self._get()
+        assert r.status_code == 200
+        names = [a.get('name', '') for a in body.get('accounts', [])]
+        assert not any('admin_' in str(n) for n in names)
+        assert body.get('total_admins', len(body.get('accounts', []))) == 0
+
+    def test_real_admin_create_is_listed(self):
+        self.SystemAuditLog.log(
+            category='SECURITY', action='ADMIN_CREATE', user=self.admin,
+            description='Created admin account: svc_admin@contoso.com',
+            details={'platform': 'entra', 'user_principal_name': 'svc_admin@contoso.com'},
+            success=True,
+        )
+        r, body = self._get()
+        assert r.status_code == 200
+        accounts = body.get('accounts', [])
+        assert len(accounts) == 1
+        assert 'svc_admin@contoso.com' in json.dumps(accounts)

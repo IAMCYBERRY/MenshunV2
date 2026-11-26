@@ -2721,16 +2721,18 @@ def cloud_admins(request):
         from django.db import models
         from .models import SystemAuditLog
         
-        # Get all admin account creation events from audit logs
-        # Try multiple possible action values that might be used for admin creation
+        # Get genuine admin-account creation events from the audit logs.
+        # IMPORTANT: do NOT include action='USER_CREATE' here — ordinary user
+        # creations (e.g. a Standard User) are logged as USER_CREATE and would
+        # otherwise show up as phantom "admin_<logid>" rows in Cloud Admins.
+        # Real cloud admins are created via entra_create_admin -> ADMIN_CREATE.
         admin_creation_logs = SystemAuditLog.objects.filter(
-            models.Q(action='ADMIN_CREATE') | 
-            models.Q(action='USER_CREATE') |
+            models.Q(action='ADMIN_CREATE') |
             models.Q(action='CREATE_ADMIN') |
             models.Q(description__icontains='admin account') |
             models.Q(description__icontains='Created admin'),
             success=True
-        ).order_by('-timestamp')
+        ).exclude(action='USER_CREATE').order_by('-timestamp')
         
         logger.info(f"Found {admin_creation_logs.count()} admin creation logs")
         for log in admin_creation_logs:
