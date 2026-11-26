@@ -1264,13 +1264,25 @@ def create_user(request):
             source='local'
         )
         
+        # Org attributes (Phase C2): org_role / department / manager.
+        org_role = data.get('org_role')
+        if org_role in {c[0] for c in CustomUser.ORG_ROLE_CHOICES}:
+            user.org_role = org_role
+        dep_id = data.get('department_id')
+        if dep_id:
+            user.department = Department.objects.filter(id=dep_id, is_deleted=False).first()
+        mgr_id = data.get('manager_id')
+        if mgr_id:
+            user.manager = CustomUser.objects.filter(id=mgr_id, is_deleted=False).first()
+        user.save()
+
         # Add user to groups
         assigned_groups = []
         if data.get('groups'):
             groups = Group.objects.filter(id__in=data['groups'])
             user.groups.set(groups)
             assigned_groups = [group.name for group in groups]
-        
+
         # Log user creation
         AuditLogger.log_user_create(
             admin_user=request.user,

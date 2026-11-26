@@ -761,3 +761,50 @@ class TestCollectionEndpoints:
         self.client.force_login(su)
         r = self._jpost(reverse('vault:ajax_create_department'), {'name': 'Finance'})
         assert r.status_code == 200
+
+
+@pytest.mark.django_db
+class TestCreateUserOrgAttributes:
+    """create_user accepts the new user-type / org attributes (redesigned form)."""
+
+    def setup_method(self):
+        self.client = Client()
+        self.admin = CustomUserFactory(username='cu_admin', is_superuser=True, is_staff=True)
+        self.dept = Department.objects.create(name='Security')
+        self.boss = CustomUserFactory(username='cu_boss')
+
+    def _create(self, payload):
+        self.client.force_login(self.admin)
+        return self.client.post(reverse('vault:ajax_create_user'),
+                                data=json.dumps(payload), content_type='application/json')
+
+    def test_create_standard_user_with_org_attrs(self):
+        r = self._create({
+            'username': 'newbie', 'email': 'newbie@x.com', 'password': 'StrongPass!99',
+            'is_active': True, 'is_superuser': False, 'is_staff': False,
+            'org_role': 'MANAGER', 'department_id': self.dept.id, 'manager_id': self.boss.id,
+        })
+        assert r.status_code == 200, r.content
+        u = CustomUser.objects.get(username='newbie')
+        assert u.is_superuser is False
+        assert u.org_role == 'MANAGER'
+        assert u.department_id == self.dept.id
+        assert u.manager_id == self.boss.id
+        assert u.can_create_department_collection is True
+
+    def test_create_super_admin(self):
+        r = self._create({
+            'username': 'root2', 'email': 'root2@x.com', 'password': 'StrongPass!99',
+            'is_active': True, 'is_superuser': True, 'is_staff': True, 'org_role': 'STANDARD',
+        })
+        assert r.status_code == 200, r.content
+        u = CustomUser.objects.get(username='root2')
+        assert u.is_superuser is True and u.is_staff is True
+
+    def test_invalid_org_role_ignored(self):
+        r = self._create({
+            'username': 'oddrole', 'email': 'odd@x.com', 'password': 'StrongPass!99',
+            'org_role': 'WIZARD',
+        })
+        assert r.status_code == 200, r.content
+        assert CustomUser.objects.get(username='oddrole').org_role == 'STANDARD'
