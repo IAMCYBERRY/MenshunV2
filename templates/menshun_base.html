@@ -946,6 +946,27 @@
     }
     </script>
     
+    <script>
+        // Shared strong-password generator (CSPRNG, best practices) used across
+        // pages so the logic lives in one place. 20 chars, guaranteed one of
+        // each class, ambiguous characters excluded, Fisher-Yates shuffled.
+        window.menshunStrongPassword = function () {
+            const groups = {
+                lower: 'abcdefghijkmnpqrstuvwxyz', upper: 'ABCDEFGHJKLMNPQRSTUVWXYZ',
+                digit: '23456789', symbol: '!@#$%^&*()-_=+[]{};:,.?'
+            };
+            const all = Object.values(groups).join('');
+            const rnd = (max) => {
+                const limit = Math.floor(0xFFFFFFFF / max) * max, buf = new Uint32Array(1);
+                let x; do { crypto.getRandomValues(buf); x = buf[0]; } while (x >= limit);
+                return x % max;
+            };
+            const chars = Object.values(groups).map(s => s[rnd(s.length)]);
+            for (let i = chars.length; i < 20; i++) chars.push(all[rnd(all.length)]);
+            for (let i = chars.length - 1; i > 0; i--) { const j = rnd(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+            return chars.join('');
+        };
+    </script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

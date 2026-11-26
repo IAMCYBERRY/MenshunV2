@@ -76,6 +76,16 @@ function generatePassword(formId) {
     const form = document.getElementById(formId);
     const passwordInput = form.querySelector('input[name="password"]');
 
+    // Prefer the shared base-template generator; fall back to the local CSPRNG
+    // implementation below if it isn't present for any reason.
+    if (typeof window.menshunStrongPassword === 'function') {
+        passwordInput.value = window.menshunStrongPassword();
+        passwordInput.type = 'text';
+        const ti = form.querySelector('#passwordToggleIcon') || form.querySelector('.ph-eye, .ph-eye-slash');
+        if (ti) ti.className = 'ph ph-eye-slash';
+        return;
+    }
+
     const length = 20;
     const groups = {
         lower: 'abcdefghijkmnpqrstuvwxyz',   // no l

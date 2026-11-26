@@ -808,3 +808,81 @@ class TestCreateUserOrgAttributes:
         })
         assert r.status_code == 200, r.content
         assert CustomUser.objects.get(username='oddrole').org_role == 'STANDARD'
+
+
+@pytest.mark.django_db
+class TestFollowupEndpoints:
+    """update_collection, delete_department, update_user org attrs, manager_username."""
+
+    def setup_method(self):
+        self.client = Client()
+        self.su = CustomUserFactory(username='fu_su', is_superuser=True, is_staff=True)
+        self.owner = CustomUserFactory(username='fu_owner')
+        self.other = CustomUserFactory(username='fu_other')
+        self.dept = Department.objects.create(name='Ops')
+
+    def _jpost(self, url, payload):
+        return self.client.post(url, data=json.dumps(payload), content_type='application/json')
+
+    def test_update_collection_rename_and_permission(self):
+        coll = Collection.objects.create(name='Old', kind='TEAM', member_permission='VIEW', owner=self.owner)
+        self.client.force_login(self.owner)
+        r = self._jpost(reverse('vault:ajax_update_collection', kwargs={'collection_id': coll.id}),
+                        {'name': 'New Name', 'member_permission': 'EDIT'})
+        assert r.status_code == 200, r.content
+        coll.refresh_from_db()
+        assert coll.name == 'New Name' and coll.member_permission == 'EDIT'
+
+    def test_update_collection_denied_for_non_owner(self):
+        coll = Collection.objects.create(name='Old', kind='TEAM', owner=self.owner)
+        self.client.force_login(self.other)
+        r = self._jpost(reverse('vault:ajax_update_collection', kwargs={'collection_id': coll.id}),
+                        {'name': 'Hijack'})
+        assert r.status_code == 403
+
+    def test_delete_department_detaches_members(self):
+        self.other.department = self.dept
+        self.other.save()
+        self.client.force_login(self.su)
+        r = self._jpost(reverse('vault:ajax_delete_department', kwargs={'dept_id': self.dept.id}), {})
+        assert r.status_code == 200, r.content
+        self.dept.refresh_from_db(); self.other.refresh_from_db()
+        assert self.dept.is_deleted is True
+        assert self.other.department_id is None
+
+    def test_delete_department_requires_superuser(self):
+        self.client.force_login(self.owner)
+        r = self._jpost(reverse('vault:ajax_delete_department', kwargs={'dept_id': self.dept.id}), {})
+        assert r.status_code == 403
+
+    def test_update_user_persists_org_attrs_via_manager_username(self):
+        target = CustomUserFactory(username='fu_target')
+        self.client.force_login(self.su)
+        r = self._jpost(reverse('vault:ajax_update_user', kwargs={'user_id': target.id}), {
+            'org_role': 'DIRECTOR', 'department_id': self.dept.id,
+            'manager_username': 'fu_owner',
+        })
+        assert r.status_code == 200, r.content
+        target.refresh_from_db()
+        assert target.org_role == 'DIRECTOR'
+        assert target.department_id == self.dept.id
+        assert target.manager_id == self.owner.id
+
+    def test_update_user_cannot_be_own_manager(self):
+        target = CustomUserFactory(username='fu_self')
+        self.client.force_login(self.su)
+        r = self._jpost(reverse('vault:ajax_update_user', kwargs={'user_id': target.id}),
+                        {'manager_username': 'fu_self'})
+        assert r.status_code == 200, r.content
+        target.refresh_from_db()
+        assert target.manager_id is None
+
+    def test_create_user_with_manager_username(self):
+        self.client.force_login(self.su)
+        r = self._jpost(reverse('vault:ajax_create_user'), {
+            'username': 'fu_new', 'email': 'fu_new@x.com', 'password': 'StrongPass!99',
+            'manager_username': 'fu_owner', 'org_role': 'MANAGER',
+        })
+        assert r.status_code == 200, r.content
+        u = CustomUser.objects.get(username='fu_new')
+        assert u.manager_id == self.owner.id and u.org_role == 'MANAGER'

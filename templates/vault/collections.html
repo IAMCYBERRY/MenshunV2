@@ -5,6 +5,12 @@
 {% block page_subtitle %}Group vaults and grant access to Departments and Teams{% endblock %}
 
 {% block header_actions %}
+    {% if user.is_superuser %}
+    <button type="button" class="btn btn-secondary" onclick="openDeptModal()">
+        <i class="ph ph-buildings"></i>
+        Departments
+    </button>
+    {% endif %}
     <button type="button" class="btn btn-primary" onclick="openCreateCollectionModal()">
         <i class="ph ph-plus-circle"></i>
         New Collection
@@ -65,6 +71,28 @@
         <h3 style="margin:0 0 4px; color:var(--pure-white,#fff);" id="manageCollName"></h3>
         <div id="manageCollMeta" style="color:var(--slate-muted); font-size:13px; margin-bottom:16px;"></div>
 
+        <!-- Edit collection -->
+        <div style="font-weight:600; color:var(--pure-white,#fff); margin-bottom:8px;">Settings</div>
+        <form id="editCollForm" style="display:grid; grid-template-columns:2fr 1fr auto; gap:8px; align-items:end; margin-bottom:8px;">
+            <div class="form-group" style="margin:0;">
+                <label class="form-label">Name</label>
+                <input type="text" name="name" id="editCollName" class="form-input">
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label class="form-label">Members get</label>
+                <select name="member_permission" id="editCollPerm" class="form-input">
+                    <option value="VIEW">View</option>
+                    <option value="EDIT">Edit</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-primary" style="height:42px;">Save</button>
+        </form>
+        <div class="form-group" id="editCollDeptWrap" hidden style="margin-bottom:16px;">
+            <label class="form-label">Department</label>
+            <select name="department_id" id="editCollDept" class="form-input" onchange="saveCollDept()"></select>
+        </div>
+        <div style="height:1px; background:rgba(255,255,255,.08); margin:12px 0 16px;"></div>
+
         <div style="font-weight:600; color:var(--pure-white,#fff); margin-bottom:8px;">Vaults in this collection</div>
         <form id="addVaultForm" style="display:flex; gap:8px; align-items:end; margin-bottom:8px;">
             <div class="form-group" style="margin:0; flex:1;">
@@ -91,6 +119,26 @@
         </div>
     </div>
 </div>
+
+{% if user.is_superuser %}
+<!-- Departments Modal (Super Admin) -->
+<div id="deptModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.8); z-index:1000; backdrop-filter:blur(8px);">
+    <div style="max-width:480px; margin:8% auto; background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:24px;">
+        <h3 style="margin:0 0 16px; color:var(--pure-white,#fff);">Departments</h3>
+        <form id="createDeptForm" style="display:flex; gap:8px; align-items:end; margin-bottom:12px;">
+            <div class="form-group" style="margin:0; flex:1;">
+                <label class="form-label">New department</label>
+                <input type="text" name="name" class="form-input" placeholder="e.g., Finance" required>
+            </div>
+            <button type="submit" class="btn btn-primary" style="height:42px;">Add</button>
+        </form>
+        <div id="deptList"></div>
+        <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('deptModal').style.display='none'">Done</button>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
@@ -128,11 +176,14 @@ function renderCollections(cols) {
     }).join('');
 }
 
+let collectionsById = {};
 function loadCollections() {
     fetch('/ajax/collections/').then(r=>r.json()).then(d=>{
         if (!d.success) return;
         canCreateDept = d.can_create_department;
         if (!canCreateDept) { const o = document.getElementById('deptOption'); if (o) o.disabled = true; }
+        collectionsById = {};
+        d.collections.forEach(c => collectionsById[c.id] = c);
         renderCollections(d.collections);
     });
 }
@@ -164,7 +215,31 @@ function openManageCollectionModal(id, name, kind){
     document.getElementById('teamMemberSection').hidden = (kind !== 'TEAM');
     document.getElementById('deptMemberNote').hidden = (kind !== 'DEPARTMENT');
     if (kind === 'DEPARTMENT') document.getElementById('deptMemberNote').textContent = 'Members are everyone assigned to this department (managed in User Management).';
+
+    // Prefill edit settings.
+    const c = collectionsById[id] || {};
+    document.getElementById('editCollName').value = c.name || name;
+    document.getElementById('editCollPerm').value = c.member_permission || 'VIEW';
+    const deptWrap = document.getElementById('editCollDeptWrap');
+    deptWrap.hidden = (kind !== 'DEPARTMENT');
+    if (kind === 'DEPARTMENT') loadDeptOptionsInto('editCollDept', c.department);
+
     loadCollVaults(); loadAddableVaults(); if (kind === 'TEAM') loadCollMembers();
+}
+
+function loadDeptOptionsInto(selectId, selectedName) {
+    fetch('/ajax/departments/').then(r=>r.json()).then(d=>{
+        if (!d.success) return;
+        const sel = document.getElementById(selectId);
+        sel.innerHTML = d.departments.map(x=>`<option value="${x.id}"${selectedName && x.name===selectedName?' selected':''}>${cEsc(x.name)}</option>`).join('');
+    });
+}
+function saveCollDept() {
+    const depId = document.getElementById('editCollDept').value;
+    if (!depId) return;
+    cPost(`/ajax/collection/${manageCollId}/update/`, {department_id: parseInt(depId)}).then(res=>{
+        if (res.ok) cNotify('Department updated','success'); else cNotify(res.data.error||'Failed','error');
+    });
 }
 function closeManageCollectionModal(){ document.getElementById('manageCollModal').style.display='none'; manageCollId=null; loadCollections(); }
 
@@ -230,6 +305,45 @@ document.addEventListener('DOMContentLoaded', function(){
             if (res.ok){ this.reset(); loadCollMembers(); } else cNotify(res.data.error||'Failed','error');
         });
     });
+
+    document.getElementById('editCollForm').addEventListener('submit', function(e){
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(this));
+        cPost(`/ajax/collection/${manageCollId}/update/`, {name: fd.name, member_permission: fd.member_permission}).then(res=>{
+            if (res.ok){ cNotify(res.data.message,'success'); loadCollections(); } else cNotify(res.data.error||'Failed','error');
+        });
+    });
+
+    const createDeptForm = document.getElementById('createDeptForm');
+    if (createDeptForm) {
+        createDeptForm.addEventListener('submit', function(e){
+            e.preventDefault();
+            const fd = Object.fromEntries(new FormData(this));
+            cPost('/ajax/department/create/', fd).then(res=>{
+                if (res.ok){ this.reset(); loadDeptList(); } else cNotify(res.data.error||'Failed','error');
+            });
+        });
+    }
 });
+
+// --- Departments management (Super Admin) ---
+function openDeptModal(){ document.getElementById('deptModal').style.display='block'; loadDeptList(); }
+function loadDeptList(){
+    fetch('/ajax/departments/').then(r=>r.json()).then(d=>{
+        if (!d.success) return;
+        const el = document.getElementById('deptList');
+        el.innerHTML = d.departments.length ? d.departments.map(x=>`
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid rgba(255,255,255,.06);">
+                <span style="color:var(--pure-white,#fff);">${cEsc(x.name)}</span>
+                <button class="btn btn-secondary" style="padding:4px 8px;" onclick="retireDept(${x.id}, '${cEsc(x.name)}')"><i class="ph ph-trash"></i></button>
+            </div>`).join('') : '<div style="color:var(--slate-muted); font-size:13px;">No departments yet.</div>';
+    });
+}
+function retireDept(id, name){
+    if (!confirm(`Retire department "${name}"? Users in it will be detached.`)) return;
+    cPost(`/ajax/department/${id}/delete/`).then(res=>{
+        if (res.ok){ cNotify(res.data.message,'success'); loadDeptList(); } else cNotify(res.data.error||'Failed','error');
+    });
+}
 </script>
 {% endblock %}

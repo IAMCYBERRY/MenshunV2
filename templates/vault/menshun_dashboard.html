@@ -41,6 +41,48 @@
             </div>
         </div>
         
+        <!-- My Vaults Card -->
+        <a href="{% url 'vault:vaults' %}" class="card" style="text-decoration: none;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                <div>
+                    <div style="color: var(--soft-grey); font-size: 14px; font-weight: 600; margin-bottom: var(--space-xs);">
+                        MY VAULTS
+                    </div>
+                    <div style="font-size: 32px; font-weight: 800; color: var(--pure-white); margin-bottom: var(--space-xs);">
+                        {{ my_vault_count }}
+                    </div>
+                    <div style="font-size: 12px; color: var(--deep-purple); display: flex; align-items: center; gap: 4px;">
+                        <i class="ph ph-vault"></i>
+                        Accessible to you
+                    </div>
+                </div>
+                <div style="width: 60px; height: 60px; background: linear-gradient(135deg, var(--deep-purple), #7c3aed); border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center;">
+                    <i class="ph ph-vault" style="font-size: 24px; color: var(--pure-white);"></i>
+                </div>
+            </div>
+        </a>
+
+        <!-- My Collections Card -->
+        <a href="{% url 'vault:collections' %}" class="card" style="text-decoration: none;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                <div>
+                    <div style="color: var(--soft-grey); font-size: 14px; font-weight: 600; margin-bottom: var(--space-xs);">
+                        MY COLLECTIONS
+                    </div>
+                    <div style="font-size: 32px; font-weight: 800; color: var(--pure-white); margin-bottom: var(--space-xs);">
+                        {{ my_collection_count }}
+                    </div>
+                    <div style="font-size: 12px; color: var(--electric-blue); display: flex; align-items: center; gap: 4px;">
+                        <i class="ph ph-folders"></i>
+                        Teams &amp; Departments
+                    </div>
+                </div>
+                <div style="width: 60px; height: 60px; background: linear-gradient(135deg, #06b6d4, #0891b2); border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center;">
+                    <i class="ph ph-folders" style="font-size: 24px; color: var(--pure-white);"></i>
+                </div>
+            </div>
+        </a>
+
         <!-- Credential Types Card -->
         <div class="card">
             <div style="display: flex; justify-content: space-between; align-items: flex-start;">
@@ -534,9 +576,8 @@
                     </div>
                     <div class="form-group">
                         <label class="form-label">Manager</label>
-                        <select name="manager_id" class="form-input" id="addUserManager">
-                            <option value="">— None —</option>
-                        </select>
+                        <input type="text" name="manager_username" class="form-input" id="addUserManager"
+                               list="managerOptions" placeholder="Search username…" autocomplete="off">
                     </div>
                 </div>
 
@@ -626,30 +667,63 @@
                     </div>
                 </div>
                 
+                <!-- User type -->
+                <div class="au-section-label">User type</div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); margin-bottom: var(--space-md);">
+                    <label class="au-type-card">
+                        <input type="radio" name="account_type" value="standard" id="editTypeStandard">
+                        <div>
+                            <div class="au-type-title"><i class="ph ph-user"></i> Standard User</div>
+                            <div class="au-type-sub">Non-admin. Own + shared vaults/collections.</div>
+                        </div>
+                    </label>
+                    <label class="au-type-card">
+                        <input type="radio" name="account_type" value="super_admin" id="editTypeSuper">
+                        <div>
+                            <div class="au-type-title"><i class="ph ph-crown"></i> Super Admin</div>
+                            <div class="au-type-sub">Full app access + all standard vaults.</div>
+                        </div>
+                    </label>
+                </div>
+
+                <!-- Organization -->
+                <div class="au-section-label">Organization</div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--space-md);">
+                    <div class="form-group">
+                        <label class="form-label">Org Role</label>
+                        <select name="org_role" id="editUserOrgRole" class="form-input">
+                            <option value="STANDARD">Standard</option>
+                            <option value="MANAGER">Manager</option>
+                            <option value="DIRECTOR">Director</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Department</label>
+                        <select name="department_id" id="editUserDepartment" class="form-input">
+                            <option value="">— None —</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Manager</label>
+                        <input type="text" name="manager_username" id="editUserManager" class="form-input"
+                               list="managerOptions" placeholder="Search username…" autocomplete="off">
+                    </div>
+                    <datalist id="managerOptions"></datalist>
+                </div>
+
+                <!-- Vault permissions -->
+                <div class="au-section-label">Vault permissions <span style="font-weight:400; color:var(--slate-muted);">(optional capability groups)</span></div>
                 <div class="form-group">
-                    <label class="form-label">User Groups</label>
                     <div id="editUserGroupsContainer" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-xs);">
                         <!-- Groups will be loaded dynamically -->
                     </div>
                 </div>
-                
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-md);">
-                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);">
-                        <input type="checkbox" name="is_active" id="editUserIsActive" style="accent-color: var(--electric-blue);">
-                        <span style="color: var(--pure-white); font-weight: 500;">Active User</span>
-                    </label>
-                    
-                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);">
-                        <input type="checkbox" name="is_staff" id="editUserIsStaff" style="accent-color: var(--amber-yellow);">
-                        <span style="color: var(--pure-white); font-weight: 500;">Staff User</span>
-                    </label>
-                    
-                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);">
-                        <input type="checkbox" name="is_superuser" id="editUserIsSuperuser" style="accent-color: var(--crimson-red);">
-                        <span style="color: var(--pure-white); font-weight: 500;">Superuser</span>
-                    </label>
-                </div>
-                
+
+                <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm); margin-top: var(--space-sm);">
+                    <input type="checkbox" name="is_active" id="editUserIsActive" style="accent-color: var(--electric-blue);">
+                    <span style="color: var(--pure-white); font-weight: 500;">Active user</span>
+                </label>
+
                 <div style="display: flex; gap: var(--space-md); margin-top: var(--space-xl);">
                     <button type="submit" class="btn btn-primary" style="flex: 1;">
                         <i class="ph ph-floppy-disk"></i>
@@ -1344,8 +1418,8 @@
     function openAddUserModal() {
         document.getElementById('addUserModal').style.display = 'flex';
         loadGroupsForForm();
-        loadDepartmentsForUserForm();
-        loadManagersForUserForm();
+        loadDepartmentsInto('addUserDepartment');
+        loadManagersInto('addUserManager');
         // Reset form
         document.getElementById('addUserForm').reset();
         document.querySelector('#addUserForm [name="is_active"]').checked = true;
@@ -1356,43 +1430,11 @@
     // future UI (e.g. hiding org fields for Super Admins) can plug in here.
     function onAccountTypeChange() {}
 
-    function loadDepartmentsForUserForm() {
-        fetch('/ajax/departments/').then(r => r.json()).then(d => {
-            if (!d.success) return;
-            const sel = document.getElementById('addUserDepartment');
-            sel.innerHTML = '<option value="">— None —</option>' +
-                d.departments.map(x => `<option value="${x.id}">${x.name}</option>`).join('');
-        }).catch(() => {});
-    }
-
-    function loadManagersForUserForm() {
-        fetch('/ajax/users/').then(r => r.json()).then(d => {
-            if (!d.success) return;
-            const sel = document.getElementById('addUserManager');
-            sel.innerHTML = '<option value="">— None —</option>' +
-                (d.users || []).map(u => `<option value="${u.id}">${u.username}</option>`).join('');
-        }).catch(() => {});
-    }
-
-    // Strong password generator (CSPRNG, best practices) for the user form —
-    // mirrors generatePassword() used on the vault pages.
+    // Strong password generator for the user forms — uses the shared base util.
     function generateUserPassword(formId) {
         const form = document.getElementById(formId);
         const input = form.querySelector('input[name="password"]');
-        const groups = {
-            lower: 'abcdefghijkmnpqrstuvwxyz', upper: 'ABCDEFGHJKLMNPQRSTUVWXYZ',
-            digit: '23456789', symbol: '!@#$%^&*()-_=+[]{};:,.?'
-        };
-        const all = Object.values(groups).join('');
-        const rnd = (max) => {
-            const limit = Math.floor(0xFFFFFFFF / max) * max, buf = new Uint32Array(1);
-            let x; do { crypto.getRandomValues(buf); x = buf[0]; } while (x >= limit);
-            return x % max;
-        };
-        const chars = Object.values(groups).map(s => s[rnd(s.length)]);
-        for (let i = chars.length; i < 20; i++) chars.push(all[rnd(all.length)]);
-        for (let i = chars.length - 1; i > 0; i--) { const j = rnd(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
-        input.value = chars.join('');
+        input.value = window.menshunStrongPassword();
         input.type = 'text';
         const icon = document.getElementById('addUserPasswordToggle');
         if (icon) icon.className = 'ph ph-eye-slash';
@@ -1593,14 +1635,46 @@
         document.getElementById('editUserFirstName').value = user.first_name || '';
         document.getElementById('editUserLastName').value = user.last_name || '';
         document.getElementById('editUserIsActive').checked = user.is_active;
-        document.getElementById('editUserIsStaff').checked = user.is_staff;
-        document.getElementById('editUserIsSuperuser').checked = user.is_superuser;
-        
+
+        // User type radios (Super Admin == is_superuser).
+        document.getElementById('editTypeSuper').checked = !!user.is_superuser;
+        document.getElementById('editTypeStandard').checked = !user.is_superuser;
+
+        // Org attributes — load option lists, then preselect.
+        loadDepartmentsInto('editUserDepartment', user.department_id);
+        loadManagersInto('editUserManager', user.manager, user.username);
+        document.getElementById('editUserOrgRole').value = user.org_role || 'STANDARD';
+
         // Set group checkboxes
         const groupCheckboxes = document.querySelectorAll('#editUserGroups input[name="groups"]');
         groupCheckboxes.forEach(checkbox => {
             checkbox.checked = user.groups.includes(window.availableGroups?.find(g => g.id == checkbox.value)?.name);
         });
+    }
+
+    // Shared option-list loaders (used by both Add and Edit user forms).
+    function loadDepartmentsInto(selectId, selectedId) {
+        fetch('/ajax/departments/').then(r => r.json()).then(d => {
+            if (!d.success) return;
+            const sel = document.getElementById(selectId);
+            sel.innerHTML = '<option value="">— None —</option>' +
+                d.departments.map(x => `<option value="${x.id}"${selectedId && x.id === selectedId ? ' selected' : ''}>${x.name}</option>`).join('');
+        }).catch(() => {});
+    }
+    // Manager fields are now typeahead text inputs backed by a shared <datalist>.
+    // `selectedUsername` preselects (edit); `excludeUsername` omits a user from
+    // the options (so a user can't be their own manager).
+    function loadManagersInto(inputId, selectedUsername, excludeUsername) {
+        const input = document.getElementById(inputId);
+        if (input) input.value = selectedUsername || '';
+        fetch('/ajax/users/').then(r => r.json()).then(d => {
+            if (!d.success) return;
+            const dl = document.getElementById('managerOptions');
+            if (!dl) return;
+            dl.innerHTML = (d.users || [])
+                .filter(u => !excludeUsername || u.username !== excludeUsername)
+                .map(u => `<option value="${u.username}"></option>`).join('');
+        }).catch(() => {});
     }
     
     // Open edit user modal
@@ -1633,7 +1707,7 @@
             is_superuser: isSuperAdmin,
             org_role: formData.get('org_role') || 'STANDARD',
             department_id: formData.get('department_id') ? parseInt(formData.get('department_id')) : null,
-            manager_id: formData.get('manager_id') ? parseInt(formData.get('manager_id')) : null,
+            manager_username: formData.get('manager_username') || '',
             groups: Array.from(formData.getAll('groups')).map(id => parseInt(id))
         };
 
@@ -1667,13 +1741,17 @@
         
         const formData = new FormData(this);
         const userId = formData.get('user_id');
+        const isSuperAdmin = formData.get('account_type') === 'super_admin';
         const userData = {
             first_name: formData.get('first_name'),
             last_name: formData.get('last_name'),
             email: formData.get('email'),
             is_active: formData.get('is_active') === 'on',
-            is_staff: formData.get('is_staff') === 'on',
-            is_superuser: formData.get('is_superuser') === 'on',
+            is_staff: isSuperAdmin,
+            is_superuser: isSuperAdmin,
+            org_role: formData.get('org_role') || 'STANDARD',
+            department_id: formData.get('department_id') ? parseInt(formData.get('department_id')) : null,
+            manager_username: formData.get('manager_username') || '',
             groups: Array.from(formData.getAll('groups')).map(id => parseInt(id))
         };
         

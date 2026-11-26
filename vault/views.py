@@ -736,7 +736,7 @@ def create_vault(request):
         created_by=request.user,
     )
     SystemAuditLog.log(
-        category='VAULT', action='VAULT_CREATE', user=request.user,
+        category='VAULT', action='VAULT_CONTAINER_CREATE', user=request.user,
         description=f'Created vault "{vault.name}"',
         ip_address=get_client_ip(request),
     )
@@ -761,7 +761,7 @@ def delete_vault(request, vault_id):
     name = vault.name
     vault.soft_delete(user=request.user)
     SystemAuditLog.log(
-        category='VAULT', action='VAULT_DELETE', user=request.user,
+        category='VAULT', action='VAULT_CONTAINER_DELETE', user=request.user,
         description=f'Deleted vault "{name}"', ip_address=get_client_ip(request),
     )
     return JsonResponse({'success': True, 'message': f'Vault "{name}" deleted.'})
@@ -824,7 +824,7 @@ def share_vault(request, vault_id):
         defaults={'permission': permission, 'created_by': request.user},
     )
     SystemAuditLog.log(
-        category='PERMISSION', action='PERMISSION_GRANT', user=request.user,
+        category='VAULT', action='VAULT_SHARE', user=request.user,
         description=f'Shared vault "{vault.name}" with {target.username} ({permission})',
         ip_address=get_client_ip(request),
     )
@@ -852,7 +852,7 @@ def unshare_vault(request, vault_id):
     if not deleted:
         return JsonResponse({'success': False, 'error': 'Share not found.'}, status=404)
     SystemAuditLog.log(
-        category='PERMISSION', action='PERMISSION_REVOKE', user=request.user,
+        category='VAULT', action='VAULT_UNSHARE', user=request.user,
         description=f'Removed a share on vault "{vault.name}"',
         ip_address=get_client_ip(request),
     )
@@ -893,6 +893,22 @@ def create_department(request):
             status=400)
     dept, created = Department.objects.get_or_create(name=name, defaults={'is_deleted': False})
     return JsonResponse({'success': True, 'id': dept.id, 'name': dept.name, 'created': created})
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_department(request, dept_id):
+    """Soft-delete (retire) a department. Super Admin only."""
+    if not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only a Super Admin can retire departments.'}, status=403)
+    dept = get_object_or_404(Department, id=dept_id, is_deleted=False)
+    # Detach members and dept collections so nothing dangles.
+    from .models import CustomUser
+    CustomUser.objects.filter(department=dept).update(department=None)
+    name = dept.name
+    dept.soft_delete()
+    return JsonResponse({'success': True, 'message': f'Department "{name}" retired.'})
 
 
 @login_required
@@ -1004,7 +1020,7 @@ def create_collection(request):
         department=department, owner=request.user,
     )
     SystemAuditLog.log(
-        category='PERMISSION', action='GROUP_CREATE', user=request.user,
+        category='PERMISSION', action='COLLECTION_CREATE', user=request.user,
         description=f'Created {kind} collection "{coll.name}"',
         ip_address=get_client_ip(request),
     )
@@ -1023,10 +1039,49 @@ def delete_collection(request, collection_id):
     name = coll.name
     coll.soft_delete(user=request.user)
     SystemAuditLog.log(
-        category='PERMISSION', action='GROUP_DELETE', user=request.user,
+        category='PERMISSION', action='COLLECTION_DELETE', user=request.user,
         description=f'Deleted collection "{name}"', ip_address=get_client_ip(request),
     )
     return JsonResponse({'success': True, 'message': f'Collection "{name}" deleted.'})
+
+
+@login_required
+@require_http_methods(["POST"])
+def update_collection(request, collection_id):
+    """Rename / change member_permission / change department. Creator or Super Admin."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if coll.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the collection owner can edit it.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+
+    if 'name' in data:
+        name = (data.get('name') or '').strip()
+        if len(name) < 3:
+            return JsonResponse(
+                {'success': False, 'error': 'Collection name must be at least 3 characters.'},
+                status=400)
+        coll.name = name
+    if 'member_permission' in data:
+        perm = data['member_permission']
+        if perm not in (Vault.PERMISSION_VIEW, Vault.PERMISSION_EDIT):
+            return JsonResponse({'success': False, 'error': 'Invalid permission.'}, status=400)
+        coll.member_permission = perm
+    if 'department_id' in data and coll.kind == Collection.KIND_DEPARTMENT:
+        dept = Department.objects.filter(id=data.get('department_id'), is_deleted=False).first()
+        if not dept:
+            return JsonResponse({'success': False, 'error': 'A valid department is required.'}, status=400)
+        coll.department = dept
+    coll.save()
+    SystemAuditLog.log(
+        category='PERMISSION', action='COLLECTION_UPDATE', user=request.user,
+        description=f'Updated collection "{coll.name}"', ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': f'Collection "{coll.name}" updated.',
+                         'collection': _serialize_collection(coll, request.user)})
 
 
 @login_required
@@ -1171,8 +1226,9 @@ def get_users(request):
         from .models import CustomUser
         from django.contrib.auth.models import Group
         
-        users = CustomUser.objects.filter(is_deleted=False).prefetch_related('groups')
-        
+        users = CustomUser.objects.filter(is_deleted=False).select_related(
+            'department', 'manager').prefetch_related('groups')
+
         users_data = []
         for user in users:
             users_data.append({
@@ -1185,6 +1241,11 @@ def get_users(request):
                 'is_staff': user.is_staff,
                 'is_superuser': user.is_superuser,
                 'source': user.source,
+                'org_role': user.org_role,
+                'department_id': user.department_id,
+                'department': user.department.name if user.department_id else None,
+                'manager_id': user.manager_id,
+                'manager': user.manager.username if user.manager_id else None,
                 'groups': [group.name for group in user.groups.all()],
                 'created_at': user.created_at.isoformat() if user.created_at else None,
                 'last_login': user.last_login.isoformat() if user.last_login else None,
@@ -1272,8 +1333,12 @@ def create_user(request):
         if dep_id:
             user.department = Department.objects.filter(id=dep_id, is_deleted=False).first()
         mgr_id = data.get('manager_id')
+        mgr_username = (data.get('manager_username') or '').strip()
         if mgr_id:
             user.manager = CustomUser.objects.filter(id=mgr_id, is_deleted=False).first()
+        elif mgr_username:
+            user.manager = CustomUser.objects.filter(
+                username__iexact=mgr_username, is_deleted=False).first()
         user.save()
 
         # Add user to groups
@@ -1360,7 +1425,28 @@ def update_user(request, user_id):
         user.is_active = data.get('is_active', user.is_active)
         user.is_staff = data.get('is_staff', user.is_staff)
         user.is_superuser = data.get('is_superuser', user.is_superuser)
-        
+
+        # Org attributes (Phase C2): only touch when the key is present so a
+        # partial update doesn't wipe them.
+        if 'org_role' in data:
+            role = data.get('org_role')
+            if role in {c[0] for c in CustomUser.ORG_ROLE_CHOICES}:
+                user.org_role = role
+        if 'department_id' in data:
+            dep_id = data.get('department_id')
+            user.department = Department.objects.filter(id=dep_id, is_deleted=False).first() if dep_id else None
+        if 'manager_id' in data or 'manager_username' in data:
+            mgr_id = data.get('manager_id')
+            mgr_username = (data.get('manager_username') or '').strip()
+            resolved = None
+            if mgr_id:
+                resolved = CustomUser.objects.filter(id=mgr_id, is_deleted=False).first()
+            elif mgr_username:
+                resolved = CustomUser.objects.filter(
+                    username__iexact=mgr_username, is_deleted=False).first()
+            # Guard against a user being set as their own manager.
+            user.manager = resolved if (resolved and resolved.id != user.id) else None
+
         # Update password if provided
         if data.get('password'):
             user.set_password(data['password'])

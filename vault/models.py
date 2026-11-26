@@ -534,12 +534,12 @@ class VaultEntry(models.Model):
         related_name='vault_entries'
     )
     # The vault this credential lives in. Backfilled to each owner's private
-    # vault in migration 0012; non-null thereafter.
+    # vault in migration 0013; required thereafter (VaultEntry.save defaults it
+    # to the owner's private vault if a caller omits it).
     vault = models.ForeignKey(
         'Vault',
         on_delete=models.CASCADE,
         related_name='entries',
-        null=True,
     )
     owner = models.ForeignKey(
         'CustomUser',
@@ -749,6 +749,15 @@ class SystemAuditLog(models.Model):
         ('VAULT_RESTORE', 'Vault Entry Restored'),
         ('VAULT_PASSWORD_VIEW', 'Vault Entry Password Viewed'),
         ('VAULT_EXPORT', 'Vault Entry Exported'),
+
+        # Vault container & collection actions
+        ('VAULT_CONTAINER_CREATE', 'Vault Created'),
+        ('VAULT_CONTAINER_DELETE', 'Vault Deleted'),
+        ('VAULT_SHARE', 'Vault Shared'),
+        ('VAULT_UNSHARE', 'Vault Unshared'),
+        ('COLLECTION_CREATE', 'Collection Created'),
+        ('COLLECTION_UPDATE', 'Collection Updated'),
+        ('COLLECTION_DELETE', 'Collection Deleted'),
         
         # Credential type actions
         ('CRED_TYPE_CREATE', 'Credential Type Created'),

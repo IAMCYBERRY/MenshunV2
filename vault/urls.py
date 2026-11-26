@@ -10,8 +10,8 @@ from .views import (
     VaultEntryViewSet, CredentialTypeViewSet, dashboard_view, pam_dashboard_view,
     vault_entries_view, vaults_view, collections_view, credential_types_view, user_management_view,
     # Department & collection management
-    list_departments, create_department, set_user_org,
-    list_collections, create_collection, delete_collection,
+    list_departments, create_department, delete_department, set_user_org,
+    list_collections, create_collection, update_collection, delete_collection,
     list_collection_vaults, add_vault_to_collection, remove_vault_from_collection,
     list_collection_members, add_collection_member, remove_collection_member,
     audit_logs_view, api_docs_view, create_vault_entry, update_vault_entry,
@@ -86,9 +86,11 @@ urlpatterns = [
     # AJAX endpoints for departments & collections
     path('ajax/departments/', list_departments, name='ajax_list_departments'),
     path('ajax/department/create/', create_department, name='ajax_create_department'),
+    path('ajax/department/<int:dept_id>/delete/', delete_department, name='ajax_delete_department'),
     path('ajax/user/<int:user_id>/org/', set_user_org, name='ajax_set_user_org'),
     path('ajax/collections/', list_collections, name='ajax_list_collections'),
     path('ajax/collection/create/', create_collection, name='ajax_create_collection'),
+    path('ajax/collection/<int:collection_id>/update/', update_collection, name='ajax_update_collection'),
     path('ajax/collection/<int:collection_id>/delete/', delete_collection, name='ajax_delete_collection'),
     path('ajax/collection/<int:collection_id>/vaults/', list_collection_vaults, name='ajax_list_collection_vaults'),
     path('ajax/collection/<int:collection_id>/add-vault/', add_vault_to_collection, name='ajax_add_vault_to_collection'),
