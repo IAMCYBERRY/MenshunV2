@@ -258,3 +258,5 @@ dump.rdb
 
 # Celery beat schedule file
 celerybeat-schedule.db
+# Live feature work-tracking scratchpad (not for version control)
+docs/tracking-user-types-and-vaults.md
