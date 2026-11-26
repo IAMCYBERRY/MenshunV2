@@ -8,7 +8,12 @@ from .authentication import (
 )
 from .views import (
     VaultEntryViewSet, CredentialTypeViewSet, dashboard_view, pam_dashboard_view,
-    vault_entries_view, vaults_view, credential_types_view, user_management_view,
+    vault_entries_view, vaults_view, collections_view, credential_types_view, user_management_view,
+    # Department & collection management
+    list_departments, create_department, set_user_org,
+    list_collections, create_collection, delete_collection,
+    list_collection_vaults, add_vault_to_collection, remove_vault_from_collection,
+    list_collection_members, add_collection_member, remove_collection_member,
     audit_logs_view, api_docs_view, create_vault_entry, update_vault_entry,
     get_vault_entry, delete_vault_entry,
     # Vault (container) management
@@ -55,6 +60,7 @@ urlpatterns = [
     path('pam-dashboard/', pam_dashboard_view, name='pam_dashboard'),
     path('vault/', vault_entries_view, name='vault_entries'),
     path('vaults/', vaults_view, name='vaults'),
+    path('collections/', collections_view, name='collections'),
     path('credentials/', credential_types_view, name='credential_types'),
     path('service-identities/', service_identities_view, name='service_identities'),
     
@@ -76,6 +82,20 @@ urlpatterns = [
     path('ajax/vault/<int:vault_id>/shares/', list_vault_shares, name='ajax_list_vault_shares'),
     path('ajax/vault/<int:vault_id>/share/', share_vault, name='ajax_share_vault'),
     path('ajax/vault/<int:vault_id>/unshare/', unshare_vault, name='ajax_unshare_vault'),
+
+    # AJAX endpoints for departments & collections
+    path('ajax/departments/', list_departments, name='ajax_list_departments'),
+    path('ajax/department/create/', create_department, name='ajax_create_department'),
+    path('ajax/user/<int:user_id>/org/', set_user_org, name='ajax_set_user_org'),
+    path('ajax/collections/', list_collections, name='ajax_list_collections'),
+    path('ajax/collection/create/', create_collection, name='ajax_create_collection'),
+    path('ajax/collection/<int:collection_id>/delete/', delete_collection, name='ajax_delete_collection'),
+    path('ajax/collection/<int:collection_id>/vaults/', list_collection_vaults, name='ajax_list_collection_vaults'),
+    path('ajax/collection/<int:collection_id>/add-vault/', add_vault_to_collection, name='ajax_add_vault_to_collection'),
+    path('ajax/collection/<int:collection_id>/remove-vault/', remove_vault_from_collection, name='ajax_remove_vault_from_collection'),
+    path('ajax/collection/<int:collection_id>/members/', list_collection_members, name='ajax_list_collection_members'),
+    path('ajax/collection/<int:collection_id>/add-member/', add_collection_member, name='ajax_add_collection_member'),
+    path('ajax/collection/<int:collection_id>/remove-member/', remove_collection_member, name='ajax_remove_collection_member'),
 
     # AJAX endpoints for user management
     path('ajax/users/', get_users, name='ajax_get_users'),

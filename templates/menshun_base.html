@@ -632,6 +632,12 @@
                         </a>
                     </div>
                     <div class="nav-item">
+                        <a href="{% url 'vault:collections' %}" class="nav-link {% if request.resolver_match.url_name == 'collections' %}active{% endif %}">
+                            <i class="ph ph-folders"></i>
+                            Collections
+                        </a>
+                    </div>
+                    <div class="nav-item">
                         <a href="{% url 'vault:vault_entries' %}" class="nav-link {% if request.resolver_match.url_name == 'vault_entries' %}active{% endif %}">
                             <i class="ph ph-key"></i>
                             Vault Entries

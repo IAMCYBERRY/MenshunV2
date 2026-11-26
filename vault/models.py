@@ -34,14 +34,40 @@ class CustomUser(AbstractUser):
     """
     Extended User model for Microsoft Entra integration
     """
+    # Org role is orthogonal to is_superuser (Super Admin). Gates who may create
+    # Department collections (Manager/Director/superuser). See tracking §6b.
+    ORG_STANDARD = 'STANDARD'
+    ORG_MANAGER = 'MANAGER'
+    ORG_DIRECTOR = 'DIRECTOR'
+    ORG_ROLE_CHOICES = [
+        (ORG_STANDARD, 'Standard'),
+        (ORG_MANAGER, 'Manager'),
+        (ORG_DIRECTOR, 'Director'),
+    ]
+
     source = models.CharField(max_length=50, default='local')
     aad_object_id = models.CharField(max_length=255, blank=True, null=True, unique=True)
+    org_role = models.CharField(
+        max_length=10, choices=ORG_ROLE_CHOICES, default=ORG_STANDARD
+    )
+    department = models.ForeignKey(
+        'Department', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='members'
+    )
+    manager = models.ForeignKey(
+        'self', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='reports'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     is_deleted = models.BooleanField(default=False)
     deleted_at = models.DateTimeField(blank=True, null=True)
 
     objects = CustomUserManager()
+
+    @property
+    def can_create_department_collection(self):
+        return self.is_superuser or self.org_role in (self.ORG_MANAGER, self.ORG_DIRECTOR)
 
     def save(self, *args, **kwargs):
         # Normalize to lowercase so the DB's unique constraint on username
@@ -130,7 +156,13 @@ class VaultQuerySet(models.QuerySet):
         if has_global_standard_read(user):
             # Super Admin and Vault Admin group read every standard vault.
             cond |= models.Q(kind=Vault.KIND_STANDARD)
-        # (collection-granted access is folded in here in Phase C2)
+        # Collection-granted access: standard vaults in a collection the user
+        # is a member of (Department-by-attribute or Team-by-list).
+        member_collections = Collection.collections_for_member(user)
+        cond |= models.Q(
+            kind=Vault.KIND_STANDARD,
+            vault_collections__collection__in=member_collections,
+        )
         return self.filter(is_deleted=False).filter(cond).distinct()
 
 
@@ -245,7 +277,15 @@ class Vault(models.Model):
             # Super Admin and Vault Admin group get read (VIEW) on all standard
             # vaults; this never upgrades to EDIT and never touches private vaults.
             best = self._max_perm(best, self.PERMISSION_VIEW)
-        # (collection-granted access folded in here in Phase C2)
+        # Collection-granted access: any member-collection containing this vault
+        # grants its member_permission (VIEW/EDIT). Additive, highest-wins.
+        member_perms = (
+            Collection.collections_for_member(user)
+            .filter(collection_vaults__vault=self)
+            .values_list('member_permission', flat=True)
+        )
+        for perm in member_perms:
+            best = self._max_perm(best, perm)
         return best
 
     def can_view(self, user):
@@ -334,6 +374,151 @@ class VaultShare(models.Model):
 
     def __str__(self):
         return f"{self.vault.name} -> {self.shared_with} ({self.permission})"
+
+
+class Department(models.Model):
+    """Org unit used for the user `department` attribute and Department collections."""
+    name = models.CharField(max_length=150, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'vault_department'
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+    def soft_delete(self):
+        self.is_deleted = True
+        self.deleted_at = timezone.now()
+        self.save()
+
+
+class Collection(models.Model):
+    """
+    Groups standard vaults and grants its members access to them.
+
+    Two kinds:
+      - DEPARTMENT: members = everyone whose user.department == this department.
+                    Creatable only by Manager/Director/superuser.
+      - TEAM:       members = an explicit list (CollectionMember). Any user.
+
+    Membership grants `member_permission` (VIEW or EDIT) on every standard vault
+    in the collection. Private vaults can never be added.
+    """
+    KIND_DEPARTMENT = 'DEPARTMENT'
+    KIND_TEAM = 'TEAM'
+    KIND_CHOICES = [(KIND_DEPARTMENT, 'Department'), (KIND_TEAM, 'Team')]
+
+    name = models.CharField(max_length=255)
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES)
+    member_permission = models.CharField(
+        max_length=10, choices=VaultShare.PERMISSION_CHOICES,
+        default=Vault.PERMISSION_VIEW
+    )
+    department = models.ForeignKey(
+        Department, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='collections',
+        help_text='Required for DEPARTMENT collections; defines the member set.'
+    )
+    owner = models.ForeignKey(
+        'CustomUser', on_delete=models.CASCADE, related_name='collections'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'vault_collection'
+        ordering = ['name']
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()})"
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.kind == self.KIND_DEPARTMENT and self.department_id is None:
+            raise ValidationError('A Department collection must reference a department.')
+
+    @classmethod
+    def collections_for_member(cls, user):
+        """Non-deleted collections `user` is a member of (drives granted access)."""
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return cls.objects.none()
+        cond = models.Q(kind=cls.KIND_TEAM, collection_members__user=user)
+        if getattr(user, 'department_id', None):
+            cond |= models.Q(kind=cls.KIND_DEPARTMENT, department_id=user.department_id)
+        return cls.objects.filter(is_deleted=False).filter(cond).distinct()
+
+    def is_member(self, user):
+        if user is None or not getattr(user, 'is_authenticated', False):
+            return False
+        if self.kind == self.KIND_DEPARTMENT:
+            return bool(user.department_id) and user.department_id == self.department_id
+        return self.collection_members.filter(user=user).exists()
+
+    def member_users(self):
+        """Queryset of users who are members of this collection."""
+        if self.kind == self.KIND_DEPARTMENT:
+            if not self.department_id:
+                return CustomUser.objects.none()
+            return CustomUser.objects.filter(department_id=self.department_id, is_deleted=False)
+        return CustomUser.objects.filter(
+            collection_memberships__collection=self, is_deleted=False
+        )
+
+    def soft_delete(self, user=None):
+        self.is_deleted = True
+        self.deleted_at = timezone.now()
+        self.save()
+
+
+class CollectionMember(models.Model):
+    """Explicit membership for TEAM collections (DEPARTMENT members are implicit)."""
+    collection = models.ForeignKey(
+        Collection, on_delete=models.CASCADE, related_name='collection_members'
+    )
+    user = models.ForeignKey(
+        'CustomUser', on_delete=models.CASCADE, related_name='collection_memberships'
+    )
+    added_at = models.DateTimeField(auto_now_add=True)
+    added_by = models.ForeignKey(
+        'CustomUser', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='added_collection_members'
+    )
+
+    class Meta:
+        db_table = 'vault_collectionmember'
+        unique_together = ('collection', 'user')
+
+
+class CollectionVault(models.Model):
+    """Which standard vaults belong to a collection (many-to-many)."""
+    collection = models.ForeignKey(
+        Collection, on_delete=models.CASCADE, related_name='collection_vaults'
+    )
+    vault = models.ForeignKey(
+        Vault, on_delete=models.CASCADE, related_name='vault_collections'
+    )
+    added_at = models.DateTimeField(auto_now_add=True)
+    added_by = models.ForeignKey(
+        'CustomUser', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='added_collection_vaults'
+    )
+
+    class Meta:
+        db_table = 'vault_collectionvault'
+        unique_together = ('collection', 'vault')
+
+    def save(self, *args, **kwargs):
+        # A private vault can never be placed in a collection.
+        if self.vault.kind == Vault.KIND_PRIVATE:
+            from django.core.exceptions import ValidationError
+            raise ValidationError('Private vaults cannot be added to a collection.')
+        super().save(*args, **kwargs)
 
 
 class VaultEntry(models.Model):

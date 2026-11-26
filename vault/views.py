@@ -18,7 +18,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 import json
 import logging
 
-from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret, Vault, VaultShare
+from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret, Vault, VaultShare, Department, Collection, CollectionMember, CollectionVault
 from .audit import AuditLogger, run_sentinel_async
 from .sentinel_integration import get_sentinel_service
 from .forms import VaultEntryForm, CredentialTypeForm
@@ -166,34 +166,43 @@ def dashboard_view(request):
     user = request.user
     user_groups = user.groups.values_list('name', flat=True)
     
-    # Determine what vault entries the user can see
-    if user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups:
-        vault_entries = VaultEntry.objects.filter(is_deleted=False).select_related(
-            'credential_type', 'owner'
-        )
-        can_edit = True
-    elif 'Vault Viewer' in user_groups:
-        vault_entries = VaultEntry.objects.filter(
-            owner=user, is_deleted=False
-        ).select_related('credential_type', 'owner')
-        can_edit = False
-    else:
-        vault_entries = VaultEntry.objects.none()
-        can_edit = False
-    
+    # Scope dashboard credentials to the vaults the user can see (same vault
+    # model as everywhere else — a Standard User sees only their own + shared +
+    # collection-granted vaults; Super Admin/Vault Admin see all standard vaults).
+    visible_vaults = Vault.objects.visible_to(user)
+    vault_entries = VaultEntry.objects.filter(
+        is_deleted=False, vault__in=visible_vaults
+    ).select_related('credential_type', 'owner', 'vault')
+    can_edit = (
+        user.is_superuser
+        or 'Vault Admin' in user_groups
+        or 'Vault Editor' in user_groups
+    )
+
     # Pagination
     paginator = Paginator(vault_entries, 12)  # Show more items per page
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
-    
+
     # Get credential types for the form
     credential_types = CredentialType.objects.filter(is_deleted=False)
-    
+
     # Recent activity (last 15 access logs for the user)
     recent_activity = VaultAccessLog.objects.filter(
         accessed_by=user
     ).select_related('vault_entry')[:15]
-    
+
+    # Standard-user summary counts (their vaults + collections they belong to).
+    my_vault_count = visible_vaults.count()
+    my_collection_count = (
+        Collection.objects.filter(is_deleted=False).count()
+        if user.is_superuser
+        else Collection.objects.filter(is_deleted=False).filter(
+            models.Q(owner=user) |
+            models.Q(id__in=list(Collection.collections_for_member(user).values_list('id', flat=True)))
+        ).distinct().count()
+    )
+
     context = {
         'user': user,
         'user_groups': user_groups,
@@ -202,6 +211,8 @@ def dashboard_view(request):
         'recent_activity': recent_activity,
         'can_edit': can_edit,
         'total_entries': vault_entries.count() if vault_entries else 0,
+        'my_vault_count': my_vault_count,
+        'my_collection_count': my_collection_count,
     }
     
     return render(request, 'vault/menshun_dashboard.html', context)
@@ -285,6 +296,16 @@ def vaults_view(request):
     return render(request, 'vault/vaults.html', {
         'user': request.user,
         'user_groups': request.user.groups.values_list('name', flat=True),
+    })
+
+
+@login_required
+def collections_view(request):
+    """Collections management page (Department / Team). Data loaded via AJAX."""
+    return render(request, 'vault/collections.html', {
+        'user': request.user,
+        'user_groups': request.user.groups.values_list('name', flat=True),
+        'can_create_department': request.user.can_create_department_collection,
     })
 
 
@@ -836,6 +857,301 @@ def unshare_vault(request, vault_id):
         ip_address=get_client_ip(request),
     )
     return JsonResponse({'success': True, 'message': 'Share removed.'})
+
+
+# ---------------------------------------------------------------------------
+# Departments & Collections — Phase C2
+# ---------------------------------------------------------------------------
+
+@login_required
+@require_http_methods(["GET"])
+def list_departments(request):
+    """All active departments (for assigning users / creating dept collections)."""
+    depts = Department.objects.filter(is_deleted=False)
+    return JsonResponse({
+        'success': True,
+        'departments': [{'id': d.id, 'name': d.name} for d in depts],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def create_department(request):
+    """Create a department. Super Admin only (org-structure admin)."""
+    if not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only a Super Admin can create departments.'},
+            status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    name = (data.get('name') or '').strip()
+    if len(name) < 2:
+        return JsonResponse(
+            {'success': False, 'error': 'Department name must be at least 2 characters.'},
+            status=400)
+    dept, created = Department.objects.get_or_create(name=name, defaults={'is_deleted': False})
+    return JsonResponse({'success': True, 'id': dept.id, 'name': dept.name, 'created': created})
+
+
+@login_required
+@require_http_methods(["POST"])
+def set_user_org(request, user_id):
+    """Set a user's org_role / department / manager. Super Admin only."""
+    from .models import CustomUser
+    if not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only a Super Admin can change org attributes.'},
+            status=403)
+    target = get_object_or_404(CustomUser, id=user_id, is_deleted=False)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+
+    if 'org_role' in data:
+        role = data['org_role']
+        valid = {c[0] for c in CustomUser.ORG_ROLE_CHOICES}
+        if role not in valid:
+            return JsonResponse({'success': False, 'error': 'Invalid org role.'}, status=400)
+        target.org_role = role
+    if 'department_id' in data:
+        dep_id = data['department_id']
+        target.department = Department.objects.filter(id=dep_id, is_deleted=False).first() if dep_id else None
+    if 'manager_id' in data:
+        mgr_id = data['manager_id']
+        target.manager = CustomUser.objects.filter(id=mgr_id, is_deleted=False).first() if mgr_id else None
+    target.save()
+    SystemAuditLog.log(
+        category='USER', action='USER_UPDATE', user=request.user,
+        description=f'Updated org attributes for {target.username}',
+        ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': f'Updated {target.username}.'})
+
+
+def _serialize_collection(coll, user):
+    return {
+        'id': coll.id,
+        'name': coll.name,
+        'kind': coll.kind,
+        'member_permission': coll.member_permission,
+        'department': coll.department.name if coll.department_id else None,
+        'owner': coll.owner.username,
+        'is_owner': coll.owner_id == user.id,
+        'can_manage': coll.owner_id == user.id or user.is_superuser,
+        'vault_count': coll.collection_vaults.count(),
+        'member_count': coll.member_users().count(),
+    }
+
+
+@login_required
+@require_http_methods(["GET"])
+def list_collections(request):
+    """Collections the user created or is a member of (Super Admin sees all)."""
+    user = request.user
+    if user.is_superuser:
+        qs = Collection.objects.filter(is_deleted=False)
+    else:
+        member_ids = Collection.collections_for_member(user).values_list('id', flat=True)
+        qs = Collection.objects.filter(is_deleted=False).filter(
+            models.Q(owner=user) | models.Q(id__in=list(member_ids))
+        ).distinct()
+    qs = qs.select_related('owner', 'department')
+    return JsonResponse({
+        'success': True,
+        'can_create_department': user.can_create_department_collection,
+        'collections': [_serialize_collection(c, user) for c in qs],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def create_collection(request):
+    """Create a Team (anyone) or Department (Manager/Director/superuser) collection."""
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+
+    name = (data.get('name') or '').strip()
+    if len(name) < 3:
+        return JsonResponse(
+            {'success': False, 'error': 'Collection name must be at least 3 characters.'},
+            status=400)
+    kind = data.get('kind')
+    if kind not in (Collection.KIND_DEPARTMENT, Collection.KIND_TEAM):
+        return JsonResponse({'success': False, 'error': 'Invalid collection kind.'}, status=400)
+    permission = data.get('member_permission', Vault.PERMISSION_VIEW)
+    if permission not in (Vault.PERMISSION_VIEW, Vault.PERMISSION_EDIT):
+        return JsonResponse({'success': False, 'error': 'Invalid permission.'}, status=400)
+
+    department = None
+    if kind == Collection.KIND_DEPARTMENT:
+        if not request.user.can_create_department_collection:
+            return JsonResponse(
+                {'success': False,
+                 'error': 'Only Managers, Directors, or Super Admins can create Department collections.'},
+                status=403)
+        department = Department.objects.filter(id=data.get('department_id'), is_deleted=False).first()
+        if not department:
+            return JsonResponse(
+                {'success': False, 'error': 'A valid department is required.'}, status=400)
+
+    coll = Collection.objects.create(
+        name=name, kind=kind, member_permission=permission,
+        department=department, owner=request.user,
+    )
+    SystemAuditLog.log(
+        category='PERMISSION', action='GROUP_CREATE', user=request.user,
+        description=f'Created {kind} collection "{coll.name}"',
+        ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': f'Collection "{coll.name}" created.',
+                         'collection': _serialize_collection(coll, request.user)})
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_collection(request, collection_id):
+    """Soft-delete a collection. Creator or Super Admin."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if coll.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the collection owner can delete it.'}, status=403)
+    name = coll.name
+    coll.soft_delete(user=request.user)
+    SystemAuditLog.log(
+        category='PERMISSION', action='GROUP_DELETE', user=request.user,
+        description=f'Deleted collection "{name}"', ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': f'Collection "{name}" deleted.'})
+
+
+@login_required
+@require_http_methods(["GET"])
+def list_collection_vaults(request, collection_id):
+    """Vaults in a collection + (for managers) which of the user's vaults could be added."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if not (coll.owner_id == request.user.id or coll.is_member(request.user) or request.user.is_superuser):
+        return JsonResponse({'success': False, 'error': 'Not found.'}, status=404)
+    in_vaults = coll.collection_vaults.select_related('vault')
+    return JsonResponse({
+        'success': True,
+        'vaults': [
+            {'vault_id': cv.vault_id, 'name': cv.vault.name, 'owner': cv.vault.owner.username}
+            for cv in in_vaults
+        ],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def add_vault_to_collection(request, collection_id):
+    """
+    Add a standard vault to a collection. Requires EDIT on the vault AND being
+    the collection owner or a member (§6d). Private vaults rejected.
+    """
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if not (coll.owner_id == request.user.id or coll.is_member(request.user) or request.user.is_superuser):
+        return JsonResponse(
+            {'success': False, 'error': 'You are not a member of this collection.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    vault = get_object_or_404(Vault, id=data.get('vault_id'), is_deleted=False)
+    if vault.is_private:
+        return JsonResponse(
+            {'success': False, 'error': 'Private vaults cannot be added to a collection.'},
+            status=400)
+    if not vault.can_edit(request.user):
+        return JsonResponse(
+            {'success': False, 'error': 'You need edit access to that vault to add it.'},
+            status=403)
+    _, created = CollectionVault.objects.get_or_create(
+        collection=coll, vault=vault, defaults={'added_by': request.user})
+    return JsonResponse({'success': True, 'message': f'Added "{vault.name}" to {coll.name}.',
+                         'created': created})
+
+
+@login_required
+@require_http_methods(["POST"])
+def remove_vault_from_collection(request, collection_id):
+    """Remove a vault from a collection. Collection owner or Super Admin."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if coll.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the collection owner can remove vaults.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    deleted, _ = CollectionVault.objects.filter(
+        collection=coll, vault_id=data.get('vault_id')).delete()
+    if not deleted:
+        return JsonResponse({'success': False, 'error': 'Vault not in collection.'}, status=404)
+    return JsonResponse({'success': True, 'message': 'Vault removed from collection.'})
+
+
+@login_required
+@require_http_methods(["GET"])
+def list_collection_members(request, collection_id):
+    """List collection members (implicit for Department, explicit for Team)."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if not (coll.owner_id == request.user.id or coll.is_member(request.user) or request.user.is_superuser):
+        return JsonResponse({'success': False, 'error': 'Not found.'}, status=404)
+    return JsonResponse({
+        'success': True,
+        'kind': coll.kind,
+        'members': [{'user_id': u.id, 'username': u.username} for u in coll.member_users()],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def add_collection_member(request, collection_id):
+    """Add a member to a TEAM collection. Owner or Super Admin."""
+    from .models import CustomUser
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if coll.kind != Collection.KIND_TEAM:
+        return JsonResponse(
+            {'success': False, 'error': 'Department membership is by department attribute, not a list.'},
+            status=400)
+    if coll.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the collection owner can manage members.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    username = (data.get('username') or '').strip().lower()
+    target = CustomUser.objects.filter(username=username, is_deleted=False).first()
+    if not target:
+        return JsonResponse({'success': False, 'error': 'User not found.'}, status=404)
+    _, created = CollectionMember.objects.get_or_create(
+        collection=coll, user=target, defaults={'added_by': request.user})
+    return JsonResponse({'success': True, 'message': f'Added {target.username}.', 'created': created})
+
+
+@login_required
+@require_http_methods(["POST"])
+def remove_collection_member(request, collection_id):
+    """Remove a member from a TEAM collection. Owner or Super Admin."""
+    coll = get_object_or_404(Collection, id=collection_id, is_deleted=False)
+    if coll.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the collection owner can manage members.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    deleted, _ = CollectionMember.objects.filter(
+        collection=coll, user_id=data.get('user_id')).delete()
+    if not deleted:
+        return JsonResponse({'success': False, 'error': 'Member not found.'}, status=404)
+    return JsonResponse({'success': True, 'message': 'Member removed.'})
 
 
 @login_required

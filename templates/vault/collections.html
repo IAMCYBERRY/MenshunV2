@@ -1,0 +1,235 @@
+{% extends 'menshun_base.html' %}
+
+{% block title %}Collections - Menshun PAM{% endblock %}
+{% block page_title %}Collections{% endblock %}
+{% block page_subtitle %}Group vaults and grant access to Departments and Teams{% endblock %}
+
+{% block header_actions %}
+    <button type="button" class="btn btn-primary" onclick="openCreateCollectionModal()">
+        <i class="ph ph-plus-circle"></i>
+        New Collection
+    </button>
+{% endblock %}
+
+{% block content %}
+<div style="padding: var(--space-lg, 24px);">
+    <div id="collLoading" style="color: var(--slate-muted); padding: var(--space-lg);">
+        <i class="ph ph-spinner" style="animation: spin 1s linear infinite;"></i> Loading collections…
+    </div>
+    <div id="collGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px;"></div>
+    <div id="collEmpty" hidden style="color: var(--slate-muted); padding: var(--space-lg);">
+        No collections yet. Create a Team collection (anyone) or a Department collection (Managers/Directors).
+    </div>
+</div>
+
+<!-- Create Collection Modal -->
+<div id="createCollModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.8); z-index:1000; backdrop-filter:blur(8px);">
+    <div style="max-width:520px; margin:7% auto; background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:24px;">
+        <h3 style="margin:0 0 16px; color:var(--pure-white,#fff);">Create Collection</h3>
+        <form id="createCollForm">
+            <div class="form-group">
+                <label class="form-label">Name</label>
+                <input type="text" name="name" class="form-input" placeholder="e.g., Platform Engineering" required>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="form-group">
+                    <label class="form-label">Type</label>
+                    <select name="kind" class="form-input" id="collKind" onchange="onKindChange()">
+                        <option value="TEAM">Team (anyone)</option>
+                        <option value="DEPARTMENT" id="deptOption">Department (Manager/Director)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Members get</label>
+                    <select name="member_permission" class="form-input">
+                        <option value="VIEW">View</option>
+                        <option value="EDIT">Edit</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group" id="deptPickWrap" hidden>
+                <label class="form-label">Department</label>
+                <select name="department_id" class="form-input" id="deptPick"></select>
+            </div>
+            <div style="display:flex; gap:12px; justify-content:flex-end; margin-top:16px;">
+                <button type="button" class="btn btn-secondary" onclick="closeCreateCollectionModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary">Create</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Manage Collection Modal -->
+<div id="manageCollModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.8); z-index:1000; backdrop-filter:blur(8px);">
+    <div style="max-width:620px; margin:6% auto; background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:24px;">
+        <h3 style="margin:0 0 4px; color:var(--pure-white,#fff);" id="manageCollName"></h3>
+        <div id="manageCollMeta" style="color:var(--slate-muted); font-size:13px; margin-bottom:16px;"></div>
+
+        <div style="font-weight:600; color:var(--pure-white,#fff); margin-bottom:8px;">Vaults in this collection</div>
+        <form id="addVaultForm" style="display:flex; gap:8px; align-items:end; margin-bottom:8px;">
+            <div class="form-group" style="margin:0; flex:1;">
+                <select name="vault_id" class="form-input" id="addVaultPick"></select>
+            </div>
+            <button type="submit" class="btn btn-primary" style="height:42px;">Add vault</button>
+        </form>
+        <div id="collVaultList" style="margin-bottom:16px;"></div>
+
+        <div id="teamMemberSection" hidden>
+            <div style="font-weight:600; color:var(--pure-white,#fff); margin-bottom:8px;">Team members</div>
+            <form id="addMemberForm" style="display:flex; gap:8px; align-items:end; margin-bottom:8px;">
+                <div class="form-group" style="margin:0; flex:1;">
+                    <input type="text" name="username" class="form-input" placeholder="username">
+                </div>
+                <button type="submit" class="btn btn-primary" style="height:42px;">Add member</button>
+            </form>
+            <div id="collMemberList"></div>
+        </div>
+        <div id="deptMemberNote" hidden style="color:var(--slate-muted); font-size:13px;"></div>
+
+        <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+            <button type="button" class="btn btn-secondary" onclick="closeManageCollectionModal()">Done</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function cCsrf() { const m = document.cookie.match(/csrftoken=([^;]+)/); return m ? m[1] : ''; }
+function cNotify(msg, kind) { if (typeof showNotification === 'function') showNotification(msg, kind); else if (kind==='error') alert(msg); }
+function cPost(url, body) {
+    return fetch(url, {method:'POST', headers:{'Content-Type':'application/json','X-CSRFToken':cCsrf()}, body:JSON.stringify(body||{})})
+        .then(r => r.json().then(d => ({ok:r.ok, data:d})));
+}
+function cEsc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function cBadge(t,c){ return `<span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${c}22;color:${c};">${t}</span>`; }
+
+let manageCollId = null, manageCollKind = null, canCreateDept = false;
+
+function renderCollections(cols) {
+    document.getElementById('collLoading').hidden = true;
+    document.getElementById('collEmpty').hidden = cols.length > 0;
+    document.getElementById('collGrid').innerHTML = cols.map(c => {
+        const kindB = c.kind === 'DEPARTMENT' ? cBadge('DEPARTMENT','#06b6d4') : cBadge('TEAM','#8b5cf6');
+        const permB = cBadge(c.member_permission, '#f59e0b');
+        const manage = c.can_manage ? `<button class="btn btn-secondary" style="padding:6px 10px;" onclick="openManageCollectionModal(${c.id}, '${cEsc(c.name)}', '${c.kind}')"><i class="ph ph-gear"></i> Manage</button>` : '';
+        const del = c.can_manage ? `<button class="btn btn-secondary" style="padding:6px 10px;" onclick="deleteCollection(${c.id}, '${cEsc(c.name)}')"><i class="ph ph-trash"></i></button>` : '';
+        return `<div style="background:var(--slate-dark,#1a1f2e);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:18px;">
+            <div style="display:flex;justify-content:space-between;align-items:start;gap:8px;">
+                <div style="font-size:16px;font-weight:700;color:var(--pure-white,#fff);"><i class="ph ph-folders" style="margin-right:6px;"></i>${cEsc(c.name)}</div>
+                <div style="display:flex;gap:6px;">${kindB}${permB}</div>
+            </div>
+            <div style="color:var(--slate-muted);font-size:13px;margin:10px 0;">
+                ${c.vault_count} vault${c.vault_count===1?'':'s'} · ${c.member_count} member${c.member_count===1?'':'s'}
+                ${c.department ? ' · dept: ' + cEsc(c.department) : ''} · owner: ${cEsc(c.owner)}
+            </div>
+            <div style="display:flex;gap:8px;margin-top:12px;">${manage}${del}</div>
+        </div>`;
+    }).join('');
+}
+
+function loadCollections() {
+    fetch('/ajax/collections/').then(r=>r.json()).then(d=>{
+        if (!d.success) return;
+        canCreateDept = d.can_create_department;
+        if (!canCreateDept) { const o = document.getElementById('deptOption'); if (o) o.disabled = true; }
+        renderCollections(d.collections);
+    });
+}
+
+function openCreateCollectionModal(){ document.getElementById('createCollModal').style.display='block'; loadDepartmentsInto('deptPick'); }
+function closeCreateCollectionModal(){ document.getElementById('createCollModal').style.display='none'; document.getElementById('createCollForm').reset(); onKindChange(); }
+function onKindChange(){ document.getElementById('deptPickWrap').hidden = (document.getElementById('collKind').value !== 'DEPARTMENT'); }
+
+function loadDepartmentsInto(selectId){
+    fetch('/ajax/departments/').then(r=>r.json()).then(d=>{
+        if (!d.success) return;
+        const sel = document.getElementById(selectId);
+        sel.innerHTML = d.departments.map(x=>`<option value="${x.id}">${cEsc(x.name)}</option>`).join('')
+            || '<option value="">(no departments — a Super Admin must create one)</option>';
+    });
+}
+
+function deleteCollection(id, name){
+    if (!confirm(`Delete collection "${name}"? Vaults stay, but members lose collection access.`)) return;
+    cPost(`/ajax/collection/${id}/delete/`).then(res=>{
+        if (res.ok){ cNotify(res.data.message,'success'); loadCollections(); } else cNotify(res.data.error||'Failed','error');
+    });
+}
+
+function openManageCollectionModal(id, name, kind){
+    manageCollId = id; manageCollKind = kind;
+    document.getElementById('manageCollName').textContent = name;
+    document.getElementById('manageCollModal').style.display='block';
+    document.getElementById('teamMemberSection').hidden = (kind !== 'TEAM');
+    document.getElementById('deptMemberNote').hidden = (kind !== 'DEPARTMENT');
+    if (kind === 'DEPARTMENT') document.getElementById('deptMemberNote').textContent = 'Members are everyone assigned to this department (managed in User Management).';
+    loadCollVaults(); loadAddableVaults(); if (kind === 'TEAM') loadCollMembers();
+}
+function closeManageCollectionModal(){ document.getElementById('manageCollModal').style.display='none'; manageCollId=null; loadCollections(); }
+
+function loadCollVaults(){
+    fetch(`/ajax/collection/${manageCollId}/vaults/`).then(r=>r.json()).then(d=>{
+        const el = document.getElementById('collVaultList');
+        if (!d.success){ el.innerHTML=''; return; }
+        el.innerHTML = d.vaults.length ? d.vaults.map(v=>`
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);">
+                <span style="color:var(--pure-white,#fff);">${cEsc(v.name)} <span style="color:var(--slate-muted);font-size:12px;">(${cEsc(v.owner)})</span></span>
+                <button class="btn btn-secondary" style="padding:4px 8px;" onclick="removeVault(${v.vault_id})"><i class="ph ph-x"></i></button>
+            </div>`).join('') : '<div style="color:var(--slate-muted);font-size:13px;">No vaults yet.</div>';
+    });
+}
+function loadAddableVaults(){
+    // Offer the user's editable standard vaults (from the vaults list endpoint).
+    fetch('/ajax/vaults/').then(r=>r.json()).then(d=>{
+        const sel = document.getElementById('addVaultPick');
+        const options = (d.vaults||[]).filter(v => !v.is_private && v.can_edit)
+            .map(v=>`<option value="${v.id}">${cEsc(v.name)}</option>`).join('');
+        sel.innerHTML = options || '<option value="">(no editable standard vaults)</option>';
+    });
+}
+function removeVault(vid){ cPost(`/ajax/collection/${manageCollId}/remove-vault/`, {vault_id:vid}).then(res=>{ if(res.ok) loadCollVaults(); else cNotify(res.data.error||'Failed','error'); }); }
+
+function loadCollMembers(){
+    fetch(`/ajax/collection/${manageCollId}/members/`).then(r=>r.json()).then(d=>{
+        const el = document.getElementById('collMemberList');
+        if (!d.success){ el.innerHTML=''; return; }
+        el.innerHTML = d.members.length ? d.members.map(m=>`
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);">
+                <span style="color:var(--pure-white,#fff);">${cEsc(m.username)}</span>
+                <button class="btn btn-secondary" style="padding:4px 8px;" onclick="removeMember(${m.user_id})"><i class="ph ph-x"></i></button>
+            </div>`).join('') : '<div style="color:var(--slate-muted);font-size:13px;">No members yet.</div>';
+    });
+}
+function removeMember(uid){ cPost(`/ajax/collection/${manageCollId}/remove-member/`, {user_id:uid}).then(res=>{ if(res.ok) loadCollMembers(); else cNotify(res.data.error||'Failed','error'); }); }
+
+document.addEventListener('DOMContentLoaded', function(){
+    loadCollections();
+    onKindChange();
+
+    document.getElementById('createCollForm').addEventListener('submit', function(e){
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(this));
+        cPost('/ajax/collection/create/', fd).then(res=>{
+            if (res.ok){ cNotify(res.data.message,'success'); closeCreateCollectionModal(); loadCollections(); }
+            else cNotify(res.data.error||'Failed to create collection','error');
+        });
+    });
+    document.getElementById('addVaultForm').addEventListener('submit', function(e){
+        e.preventDefault();
+        const vid = new FormData(this).get('vault_id');
+        if (!vid) return;
+        cPost(`/ajax/collection/${manageCollId}/add-vault/`, {vault_id: parseInt(vid)}).then(res=>{
+            if (res.ok){ loadCollVaults(); } else cNotify(res.data.error||'Failed','error');
+        });
+    });
+    document.getElementById('addMemberForm').addEventListener('submit', function(e){
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(this));
+        cPost(`/ajax/collection/${manageCollId}/add-member/`, fd).then(res=>{
+            if (res.ok){ this.reset(); loadCollMembers(); } else cNotify(res.data.error||'Failed','error');
+        });
+    });
+});
+</script>
+{% endblock %}

@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 import json
 
-from .models import CustomUser, CredentialType, VaultEntry, Vault, VaultShare
+from .models import CustomUser, CredentialType, VaultEntry, Vault, VaultShare, Collection, CollectionMember, CollectionVault, Department
 from .test_models import CustomUserFactory, CredentialTypeFactory, VaultEntryFactory
 
 
@@ -678,3 +678,86 @@ class TestVaultManagementEndpoints:
             content_type='application/json')
         assert r.status_code == 403
         assert not VaultEntry.objects.filter(name='Sneaky Entry').exists()
+
+
+@pytest.mark.django_db
+class TestCollectionEndpoints:
+    """Phase C2: collection create/share/membership endpoints + creation rules."""
+
+    def setup_method(self):
+        from .models import Department
+        self.client = Client()
+        self.dept = Department.objects.create(name='Engineering')
+        self.manager = CustomUserFactory(username='c_mgr', org_role='MANAGER')
+        self.standard = CustomUserFactory(username='c_std', org_role='STANDARD')
+        self.member = CustomUserFactory(username='c_member', department=self.dept)
+        self.credential_type = CredentialTypeFactory()
+
+    def _jpost(self, url, payload):
+        return self.client.post(url, data=json.dumps(payload), content_type='application/json')
+
+    def test_anyone_can_create_team_collection(self):
+        self.client.force_login(self.standard)
+        r = self._jpost(reverse('vault:ajax_create_collection'),
+                        {'name': 'My Squad', 'kind': 'TEAM', 'member_permission': 'VIEW'})
+        assert r.status_code == 200, r.content
+        assert Collection.objects.filter(name='My Squad', kind='TEAM').exists()
+
+    def test_standard_user_cannot_create_department_collection(self):
+        self.client.force_login(self.standard)
+        r = self._jpost(reverse('vault:ajax_create_collection'),
+                        {'name': 'Eng Dept', 'kind': 'DEPARTMENT',
+                         'department_id': self.dept.id})
+        assert r.status_code == 403
+        assert not Collection.objects.filter(name='Eng Dept').exists()
+
+    def test_manager_can_create_department_collection(self):
+        self.client.force_login(self.manager)
+        r = self._jpost(reverse('vault:ajax_create_collection'),
+                        {'name': 'Eng Dept', 'kind': 'DEPARTMENT',
+                         'department_id': self.dept.id, 'member_permission': 'EDIT'})
+        assert r.status_code == 200, r.content
+        assert Collection.objects.filter(name='Eng Dept', kind='DEPARTMENT').exists()
+
+    def test_add_vault_to_collection_grants_member_access(self):
+        # Manager owns a vault and a department collection; adding the vault
+        # grants the department member access to it.
+        self.client.force_login(self.manager)
+        sv = Vault.objects.create(owner=self.manager, kind=Vault.KIND_STANDARD, name='Eng Secrets')
+        coll = Collection.objects.create(name='Eng', kind='DEPARTMENT', department=self.dept,
+                                         member_permission='VIEW', owner=self.manager)
+        r = self._jpost(reverse('vault:ajax_add_vault_to_collection', kwargs={'collection_id': coll.id}),
+                        {'vault_id': sv.id})
+        assert r.status_code == 200, r.content
+        # self.member is in Engineering -> now sees the vault.
+        assert sv.permission_for(self.member) == Vault.PERMISSION_VIEW
+
+    def test_add_vault_requires_edit_on_vault(self):
+        # standard user is a TEAM member but has no edit rights on manager's vault.
+        coll = Collection.objects.create(name='Squad', kind='TEAM', member_permission='VIEW',
+                                         owner=self.standard)
+        sv = Vault.objects.create(owner=self.manager, kind=Vault.KIND_STANDARD, name='Not yours')
+        self.client.force_login(self.standard)
+        r = self._jpost(reverse('vault:ajax_add_vault_to_collection', kwargs={'collection_id': coll.id}),
+                        {'vault_id': sv.id})
+        assert r.status_code == 403
+
+    def test_team_membership_add_and_access(self):
+        coll = Collection.objects.create(name='Squad', kind='TEAM', member_permission='EDIT',
+                                         owner=self.standard)
+        sv = Vault.objects.create(owner=self.standard, kind=Vault.KIND_STANDARD, name='Squad Vault')
+        CollectionVault.objects.create(collection=coll, vault=sv)
+        self.client.force_login(self.standard)
+        r = self._jpost(reverse('vault:ajax_add_collection_member', kwargs={'collection_id': coll.id}),
+                        {'username': 'c_member'})
+        assert r.status_code == 200, r.content
+        assert sv.permission_for(self.member) == Vault.PERMISSION_EDIT
+
+    def test_create_department_only_by_superuser(self):
+        self.client.force_login(self.manager)
+        r = self._jpost(reverse('vault:ajax_create_department'), {'name': 'Finance'})
+        assert r.status_code == 403
+        su = CustomUserFactory(username='c_su', is_superuser=True)
+        self.client.force_login(su)
+        r = self._jpost(reverse('vault:ajax_create_department'), {'name': 'Finance'})
+        assert r.status_code == 200

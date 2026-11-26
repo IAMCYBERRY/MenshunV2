@@ -437,3 +437,93 @@ class TestVaultAccess:
         assert entry.vault is not None
         assert entry.vault.kind == Vault.KIND_PRIVATE
         assert entry.vault.owner_id == owner.id
+
+
+@pytest.mark.django_db
+class TestCollectionAccess:
+    """Phase C2: collections grant member access to their standard vaults."""
+
+    def _import(self):
+        from .models import Department, Collection, CollectionMember, CollectionVault
+        return Department, Collection, CollectionMember, CollectionVault
+
+    def test_can_create_department_collection_property(self):
+        std = CustomUserFactory(org_role=CustomUser.ORG_STANDARD)
+        mgr = CustomUserFactory(org_role=CustomUser.ORG_MANAGER)
+        dir_ = CustomUserFactory(org_role=CustomUser.ORG_DIRECTOR)
+        su = CustomUserFactory(is_superuser=True)
+        assert std.can_create_department_collection is False
+        assert mgr.can_create_department_collection is True
+        assert dir_.can_create_department_collection is True
+        assert su.can_create_department_collection is True
+
+    def test_department_collection_grants_access_by_attribute(self):
+        Department, Collection, _, CollectionVault = self._import()
+        dept = Department.objects.create(name='Engineering')
+        member = CustomUserFactory(department=dept)
+        outsider = CustomUserFactory()  # no department
+        owner = CustomUserFactory()
+
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Eng Vault')
+        coll = Collection.objects.create(
+            name='Eng', kind=Collection.KIND_DEPARTMENT, department=dept,
+            member_permission=Vault.PERMISSION_EDIT, owner=owner,
+        )
+        CollectionVault.objects.create(collection=coll, vault=sv)
+
+        # Member of the department gets EDIT via the collection.
+        assert sv.permission_for(member) == Vault.PERMISSION_EDIT
+        assert sv.id in set(Vault.objects.visible_to(member).values_list('id', flat=True))
+        # A user not in the department gets nothing.
+        assert sv.permission_for(outsider) is None
+        assert sv.id not in set(Vault.objects.visible_to(outsider).values_list('id', flat=True))
+
+    def test_team_collection_grants_access_to_explicit_members_only(self):
+        Department, Collection, CollectionMember, CollectionVault = self._import()
+        owner = CustomUserFactory()
+        teammate = CustomUserFactory()
+        stranger = CustomUserFactory()
+
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team Vault')
+        coll = Collection.objects.create(
+            name='Squad', kind=Collection.KIND_TEAM,
+            member_permission=Vault.PERMISSION_VIEW, owner=owner,
+        )
+        CollectionVault.objects.create(collection=coll, vault=sv)
+        CollectionMember.objects.create(collection=coll, user=teammate)
+
+        assert sv.permission_for(teammate) == Vault.PERMISSION_VIEW
+        assert sv.can_edit(teammate) is False
+        assert sv.permission_for(stranger) is None
+
+    def test_collection_access_is_highest_wins(self):
+        Department, Collection, CollectionMember, CollectionVault = self._import()
+        owner = CustomUserFactory()
+        user = CustomUserFactory()
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='V')
+        # Direct VIEW share...
+        VaultShare.objects.create(vault=sv, shared_with=user, permission=Vault.PERMISSION_VIEW)
+        # ...plus a team collection granting EDIT -> EDIT wins.
+        coll = Collection.objects.create(
+            name='T', kind=Collection.KIND_TEAM,
+            member_permission=Vault.PERMISSION_EDIT, owner=owner)
+        CollectionVault.objects.create(collection=coll, vault=sv)
+        CollectionMember.objects.create(collection=coll, user=user)
+        assert sv.permission_for(user) == Vault.PERMISSION_EDIT
+
+    def test_private_vault_cannot_be_added_to_collection(self):
+        from django.core.exceptions import ValidationError
+        Department, Collection, _, CollectionVault = self._import()
+        owner = CustomUserFactory()
+        priv = Vault.ensure_private_vault(owner)
+        coll = Collection.objects.create(name='T', kind=Collection.KIND_TEAM, owner=owner)
+        with pytest.raises(ValidationError):
+            CollectionVault.objects.create(collection=coll, vault=priv)
+
+    def test_department_collection_requires_department(self):
+        from django.core.exceptions import ValidationError
+        _, Collection, _, _ = self._import()
+        owner = CustomUserFactory()
+        c = Collection(name='X', kind=Collection.KIND_DEPARTMENT, owner=owner)
+        with pytest.raises(ValidationError):
+            c.clean()
