@@ -4,7 +4,8 @@ function openAddEntryModal() {
     document.body.style.overflow = 'hidden';
     // Focus first input
     setTimeout(() => {
-        document.querySelector('#addEntryForm input[name="name"]').focus();
+        const nameInput = document.querySelector('#modalAddEntryForm input[name="name"]');
+        if (nameInput) nameInput.focus();
     }, 100);
 }
 
@@ -12,7 +13,7 @@ function closeAddEntryModal() {
     document.getElementById('addEntryModal').style.display = 'none';
     document.body.style.overflow = 'auto';
     // Reset form
-    document.getElementById('addEntryForm').reset();
+    document.getElementById('modalAddEntryForm').reset();
 }
 
 function openEditEntryModal() {
@@ -298,7 +299,7 @@ document.head.appendChild(style);
 // Form Submission
 document.addEventListener('DOMContentLoaded', function() {
     // Add Entry Form
-    const addEntryForm = document.getElementById('addEntryForm');
+    const addEntryForm = document.getElementById('modalAddEntryForm');
     if (addEntryForm) {
         addEntryForm.addEventListener('submit', function(e) {
             e.preventDefault();

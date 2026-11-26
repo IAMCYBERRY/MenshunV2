@@ -626,7 +626,13 @@
                         </a>
                     </div>
                     <div class="nav-item">
-                        <a href="{% url 'vault:vault_entries' %}" class="nav-link {% if 'vault' in request.resolver_match.url_name %}active{% endif %}">
+                        <a href="{% url 'vault:vaults' %}" class="nav-link {% if request.resolver_match.url_name == 'vaults' %}active{% endif %}">
+                            <i class="ph ph-vault"></i>
+                            Vaults
+                        </a>
+                    </div>
+                    <div class="nav-item">
+                        <a href="{% url 'vault:vault_entries' %}" class="nav-link {% if request.resolver_match.url_name == 'vault_entries' %}active{% endif %}">
                             <i class="ph ph-key"></i>
                             Vault Entries
                         </a>

@@ -17,7 +17,18 @@
                     <label class="form-label">Entry Name</label>
                     <input type="text" name="name" class="form-input" placeholder="e.g., Gmail Account, SSH Server" required>
                 </div>
-                
+
+                <div class="form-group">
+                    <label class="form-label">Vault</label>
+                    <select name="vault" class="form-input" required>
+                        {% for v in editable_vaults %}
+                            <option value="{{ v.id }}"{% if v.is_private and v.owner_id == user.id %} selected{% endif %}>
+                                {% if v.is_private and v.owner_id == user.id %}Private (your personal vault){% else %}{{ v.name }}{% if v.owner_id != user.id %} — shared by {{ v.owner.username }}{% endif %}{% endif %}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md);">
                     <div class="form-group">
                         <label class="form-label">Username</label>

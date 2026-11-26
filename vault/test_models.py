@@ -363,6 +363,28 @@ class TestVaultAccess:
         # Super Admin sees every standard vault (view-level).
         assert sv.permission_for(admin) == Vault.PERMISSION_VIEW
 
+    def test_vault_admin_group_reads_all_standard_but_not_private(self):
+        """
+        A Vault Admin group member (NOT a superuser) gets VIEW on every standard
+        vault, but is still blocked from other users' private vaults.
+        """
+        admin_group = Group.objects.create(name='Vault Admin')
+        vault_admin = CustomUserFactory(username='vadmin')
+        vault_admin.groups.add(admin_group)
+        owner = CustomUserFactory()
+
+        sv = Vault.objects.create(owner=owner, kind=Vault.KIND_STANDARD, name='Team')
+        priv = Vault.ensure_private_vault(owner)
+
+        assert vault_admin.is_superuser is False
+        assert sv.permission_for(vault_admin) == Vault.PERMISSION_VIEW
+        assert sv.can_edit(vault_admin) is False  # read-only, not edit
+        assert priv.permission_for(vault_admin) is None  # private stays owner-only
+
+        visible = set(Vault.objects.visible_to(vault_admin).values_list('id', flat=True))
+        assert sv.id in visible
+        assert priv.id not in visible
+
     def test_standard_vault_share_view_and_edit(self):
         owner = CustomUserFactory()
         viewer = CustomUserFactory()

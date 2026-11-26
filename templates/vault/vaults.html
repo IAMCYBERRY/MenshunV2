@@ -1,0 +1,217 @@
+{% extends 'menshun_base.html' %}
+
+{% block title %}Vaults - Menshun PAM{% endblock %}
+{% block page_title %}Vaults{% endblock %}
+{% block page_subtitle %}Containers for your credentials — private, owned, and shared{% endblock %}
+
+{% block header_actions %}
+    <button type="button" class="btn btn-primary" onclick="openCreateVaultModal()">
+        <i class="ph ph-plus-circle"></i>
+        New Vault
+    </button>
+{% endblock %}
+
+{% block content %}
+<div style="padding: var(--space-lg, 24px);">
+    <div id="vaultsLoading" style="color: var(--slate-muted); padding: var(--space-lg);">
+        <i class="ph ph-spinner" style="animation: spin 1s linear infinite;"></i> Loading vaults…
+    </div>
+    <div id="vaultsGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;"></div>
+    <div id="vaultsEmpty" hidden style="color: var(--slate-muted); padding: var(--space-lg);">
+        No vaults yet. Create one to start sharing credentials.
+    </div>
+</div>
+
+<!-- Create Vault Modal -->
+<div id="createVaultModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.8); z-index:1000; backdrop-filter:blur(8px);">
+    <div style="max-width:480px; margin:8% auto; background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:24px;">
+        <h3 style="margin:0 0 16px; color:var(--pure-white,#fff);">Create Vault</h3>
+        <form id="createVaultForm">
+            <div class="form-group">
+                <label class="form-label">Vault Name</label>
+                <input type="text" name="name" class="form-input" placeholder="e.g., Platform Team" required>
+            </div>
+            <div class="form-group">
+                <label class="form-label">Description (optional)</label>
+                <textarea name="description" class="form-input" rows="2" placeholder="What lives in this vault?"></textarea>
+            </div>
+            <div style="display:flex; gap:12px; justify-content:flex-end; margin-top:16px;">
+                <button type="button" class="btn btn-secondary" onclick="closeCreateVaultModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary">Create</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Share Vault Modal -->
+<div id="shareVaultModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.8); z-index:1000; backdrop-filter:blur(8px);">
+    <div style="max-width:520px; margin:7% auto; background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:24px;">
+        <h3 style="margin:0 0 4px; color:var(--pure-white,#fff);">Share Vault</h3>
+        <div id="shareVaultName" style="color:var(--electric-blue,#3b82f6); margin-bottom:16px; font-weight:600;"></div>
+        <form id="shareVaultForm">
+            <div style="display:grid; grid-template-columns: 2fr 1fr auto; gap:8px; align-items:end;">
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Username</label>
+                    <input type="text" name="username" class="form-input" placeholder="username" required>
+                </div>
+                <div class="form-group" style="margin:0;">
+                    <label class="form-label">Access</label>
+                    <select name="permission" class="form-input">
+                        <option value="VIEW">View</option>
+                        <option value="EDIT">Edit</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-primary" style="height:42px;">Add</button>
+            </div>
+        </form>
+        <div style="margin-top:16px;">
+            <div style="color:var(--slate-muted); font-size:13px; margin-bottom:8px;">Shared with</div>
+            <div id="shareList"></div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+            <button type="button" class="btn btn-secondary" onclick="closeShareVaultModal()">Done</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function vaultCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? m[1] : '';
+}
+function vaultNotify(msg, kind) {
+    // Lightweight fallback if the global notifier isn't present.
+    if (typeof showNotification === 'function') { showNotification(msg, kind); return; }
+    if (kind === 'error') alert(msg); else console.log(msg);
+}
+function jpost(url, body) {
+    return fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': vaultCsrf()},
+        body: JSON.stringify(body || {})
+    }).then(r => r.json().then(d => ({ok: r.ok, status: r.status, data: d})));
+}
+
+let currentShareVaultId = null;
+
+function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function badge(text, color) {
+    return `<span style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:${color}22; color:${color};">${text}</span>`;
+}
+
+function renderVaults(vaults) {
+    const grid = document.getElementById('vaultsGrid');
+    document.getElementById('vaultsLoading').hidden = true;
+    document.getElementById('vaultsEmpty').hidden = vaults.length > 0;
+    grid.innerHTML = vaults.map(v => {
+        const kindBadge = v.is_private
+            ? badge('PRIVATE', '#a855f7')
+            : (v.is_owner ? badge('OWNED', '#10b981') : badge('SHARED', '#3b82f6'));
+        const permBadge = v.my_permission ? badge(v.my_permission, '#f59e0b') : '';
+        const canManage = v.is_owner && !v.is_private;
+        const shareBtn = canManage
+            ? `<button class="btn btn-secondary" style="padding:6px 10px;" onclick="openShareVaultModal(${v.id}, '${esc(v.name)}')"><i class="ph ph-share-network"></i> Share${v.share_count ? ' ('+v.share_count+')' : ''}</button>`
+            : '';
+        const delBtn = canManage
+            ? `<button class="btn btn-secondary" style="padding:6px 10px;" onclick="deleteVault(${v.id}, '${esc(v.name)}')"><i class="ph ph-trash"></i></button>`
+            : '';
+        const title = v.is_private ? 'Private' : esc(v.name);
+        return `
+        <div style="background:var(--slate-dark,#1a1f2e); border:1px solid rgba(255,255,255,.08); border-radius:12px; padding:18px;">
+            <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
+                <div style="font-size:16px; font-weight:700; color:var(--pure-white,#fff);">
+                    <i class="ph ${v.is_private ? 'ph-lock-key' : 'ph-vault'}" style="margin-right:6px;"></i>${title}
+                </div>
+                <div style="display:flex; gap:6px;">${kindBadge}${permBadge}</div>
+            </div>
+            <div style="color:var(--slate-muted); font-size:13px; margin:10px 0;">
+                ${v.entry_count} credential${v.entry_count === 1 ? '' : 's'}
+                ${v.is_private ? '' : ' · owner: ' + esc(v.owner)}
+            </div>
+            <div style="display:flex; gap:8px; margin-top:12px;">
+                <a class="btn btn-secondary" style="padding:6px 10px;" href="/vault/">Open entries</a>
+                ${shareBtn}${delBtn}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function loadVaults() {
+    fetch('/ajax/vaults/').then(r => r.json()).then(d => {
+        if (d.success) renderVaults(d.vaults);
+    }).catch(() => vaultNotify('Failed to load vaults', 'error'));
+}
+
+function openCreateVaultModal() { document.getElementById('createVaultModal').style.display = 'block'; }
+function closeCreateVaultModal() {
+    document.getElementById('createVaultModal').style.display = 'none';
+    document.getElementById('createVaultForm').reset();
+}
+
+function openShareVaultModal(id, name) {
+    currentShareVaultId = id;
+    document.getElementById('shareVaultName').textContent = name;
+    document.getElementById('shareVaultModal').style.display = 'block';
+    loadShares();
+}
+function closeShareVaultModal() {
+    document.getElementById('shareVaultModal').style.display = 'none';
+    currentShareVaultId = null;
+    loadVaults();  // refresh share counts
+}
+
+function loadShares() {
+    fetch(`/ajax/vault/${currentShareVaultId}/shares/`).then(r => r.json()).then(d => {
+        const list = document.getElementById('shareList');
+        if (!d.success) { list.innerHTML = ''; return; }
+        if (!d.shares.length) { list.innerHTML = '<div style="color:var(--slate-muted); font-size:13px;">Not shared with anyone yet.</div>'; return; }
+        list.innerHTML = d.shares.map(s => `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid rgba(255,255,255,.06);">
+                <span style="color:var(--pure-white,#fff);">${esc(s.username)} ${badge(s.permission, '#f59e0b')}</span>
+                <button class="btn btn-secondary" style="padding:4px 8px;" onclick="unshare(${s.user_id})"><i class="ph ph-x"></i></button>
+            </div>`).join('');
+    });
+}
+
+function unshare(userId) {
+    jpost(`/ajax/vault/${currentShareVaultId}/unshare/`, {user_id: userId}).then(res => {
+        if (res.ok) { loadShares(); } else { vaultNotify(res.data.error || 'Failed', 'error'); }
+    });
+}
+
+function deleteVault(id, name) {
+    if (!confirm(`Delete vault "${name}"? Its credentials will be removed too.`)) return;
+    jpost(`/ajax/vault/${id}/delete/`).then(res => {
+        if (res.ok) { vaultNotify(res.data.message, 'success'); loadVaults(); }
+        else { vaultNotify(res.data.error || 'Failed to delete', 'error'); }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    loadVaults();
+
+    document.getElementById('createVaultForm').addEventListener('submit', function(e) {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(this));
+        jpost('/ajax/vault/create/', fd).then(res => {
+            if (res.ok) { vaultNotify(res.data.message, 'success'); closeCreateVaultModal(); loadVaults(); }
+            else { vaultNotify(res.data.error || 'Failed to create vault', 'error'); }
+        });
+    });
+
+    document.getElementById('shareVaultForm').addEventListener('submit', function(e) {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(this));
+        jpost(`/ajax/vault/${currentShareVaultId}/share/`, fd).then(res => {
+            if (res.ok) { vaultNotify(res.data.message, 'success'); this.reset(); loadShares(); }
+            else { vaultNotify(res.data.error || 'Failed to share', 'error'); }
+        });
+    });
+});
+</script>
+{% endblock %}

@@ -3,7 +3,22 @@ from django.db import models
 from django.utils import timezone
 import json
 
+from .constants import Roles
 from .fields import EncryptedCharField
+
+
+def has_global_standard_read(user):
+    """
+    Whether `user` gets read access to ALL standard vaults (never to private
+    vaults — those stay owner-only). True for Super Admin (`is_superuser`) and
+    for members of the Vault Admin group. Centralized so the rule lives in one
+    place for both Vault.permission_for and VaultQuerySet.visible_to.
+    """
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    return user.groups.filter(name=Roles.ADMIN).exists()
 
 
 class CustomUserManager(UserManager):
@@ -112,7 +127,8 @@ class VaultQuerySet(models.QuerySet):
 
         cond = models.Q(owner=user)
         cond |= models.Q(kind=Vault.KIND_STANDARD, shares__shared_with=user)
-        if user.is_superuser:
+        if has_global_standard_read(user):
+            # Super Admin and Vault Admin group read every standard vault.
             cond |= models.Q(kind=Vault.KIND_STANDARD)
         # (collection-granted access is folded in here in Phase C2)
         return self.filter(is_deleted=False).filter(cond).distinct()
@@ -225,7 +241,9 @@ class Vault(models.Model):
         share = self.shares.filter(shared_with=user).first()
         if share:
             best = self._max_perm(best, share.permission)
-        if user.is_superuser:
+        if has_global_standard_read(user):
+            # Super Admin and Vault Admin group get read (VIEW) on all standard
+            # vaults; this never upgrades to EDIT and never touches private vaults.
             best = self._max_perm(best, self.PERMISSION_VIEW)
         # (collection-granted access folded in here in Phase C2)
         return best

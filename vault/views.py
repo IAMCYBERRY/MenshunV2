@@ -18,7 +18,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 import json
 import logging
 
-from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret, Vault
+from .models import VaultEntry, CredentialType, VaultAccessLog, SystemAuditLog, EntraUser, EntraRole, EntraRoleAssignment, ServiceAccount, ServicePrincipal, ServicePrincipalSecret, Vault, VaultShare
 from .audit import AuditLogger, run_sentinel_async
 from .sentinel_integration import get_sentinel_service
 from .forms import VaultEntryForm, CredentialTypeForm
@@ -251,19 +251,41 @@ def vault_entries_view(request):
     
     # Get credential types for filters
     credential_types = CredentialType.objects.filter(is_deleted=False)
-    
+
+    # Vaults the user can add entries to (for the Add Entry vault selector).
+    editable_vaults = [
+        v for v in Vault.objects.visible_to(user).select_related('owner')
+        if v.can_edit(user)
+    ]
+    editable_vaults.sort(
+        key=lambda v: (not (v.is_private and v.owner_id == user.id), v.name.lower())
+    )
+
     context = {
         'user': user,
         'user_groups': user_groups,
         'page_obj': page_obj,
         'credential_types': credential_types,
+        'editable_vaults': editable_vaults,
         'can_edit': can_edit,
         'total_entries': vault_entries.count() if vault_entries else 0,
         'search': search,
         'selected_credential_type': credential_type,
     }
-    
+
     return render(request, 'vault/vault_entries.html', context)
+
+
+@login_required
+def vaults_view(request):
+    """
+    Vault management page. Lists the vaults the user can see and lets them
+    create, share, and delete their own standard vaults (data loaded via AJAX).
+    """
+    return render(request, 'vault/vaults.html', {
+        'user': request.user,
+        'user_groups': request.user.groups.values_list('name', flat=True),
+    })
 
 
 @login_required
@@ -354,23 +376,32 @@ def create_vault_entry(request):
     """
     try:
         # Check permissions
-        user_groups = request.user.groups.values_list('name', flat=True)
-        if not (request.user.is_superuser or 'Vault Admin' in user_groups or 'Vault Editor' in user_groups):
-            return JsonResponse({
-                'success': False,
-                'error': 'You do not have permission to create vault entries.'
-            }, status=403)
-        
         # Parse JSON data
         data = json.loads(request.body)
-        
+
+        # Resolve the target vault. If none given, default to the user's private
+        # vault. The user must have EDIT on the chosen vault — this is the
+        # capability check (any user can add credentials to a vault they can
+        # edit, including their own vaults).
+        vault_id = data.get('vault')
+        if vault_id:
+            target_vault = get_object_or_404(Vault, id=vault_id, is_deleted=False)
+        else:
+            target_vault = Vault.ensure_private_vault(request.user)
+        if not target_vault.can_edit(request.user):
+            return JsonResponse({
+                'success': False,
+                'error': 'You do not have permission to add entries to this vault.'
+            }, status=403)
+
         # Create form with the data
         form = VaultEntryForm(data)
-        
+
         if form.is_valid():
             # Create the vault entry
             vault_entry = form.save(commit=False)
             vault_entry.owner = request.user
+            vault_entry.vault = target_vault
             vault_entry.created_by = request.user
             vault_entry.save()
             
@@ -623,6 +654,188 @@ def get_client_ip(request):
     else:
         ip = request.META.get('REMOTE_ADDR')
     return ip
+
+
+# ---------------------------------------------------------------------------
+# Vault (container) management — Phase C
+# ---------------------------------------------------------------------------
+
+def _serialize_vault(vault, user):
+    """JSON-friendly summary of a vault from `user`'s perspective."""
+    return {
+        'id': vault.id,
+        'name': vault.name,
+        'kind': vault.kind,
+        'is_private': vault.is_private,
+        'owner': vault.owner.username,
+        'is_owner': vault.owner_id == user.id,
+        'my_permission': vault.permission_for(user),  # VIEW | EDIT | None
+        'can_edit': vault.can_edit(user),
+        'entry_count': vault.entries.filter(is_deleted=False).count(),
+        'share_count': 0 if vault.is_private else vault.shares.count(),
+    }
+
+
+@login_required
+@require_http_methods(["GET"])
+def list_vaults(request):
+    """Return the vaults the current user can see (private first, then by name)."""
+    vaults = Vault.objects.visible_to(request.user).select_related('owner')
+    ordered = sorted(
+        vaults,
+        key=lambda v: (not (v.is_private and v.owner_id == request.user.id), v.name.lower())
+    )
+    return JsonResponse({
+        'success': True,
+        'vaults': [_serialize_vault(v, request.user) for v in ordered],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def create_vault(request):
+    """Create a STANDARD vault owned by the current user. Any authenticated user."""
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+
+    name = (data.get('name') or '').strip()
+    if len(name) < 3:
+        return JsonResponse(
+            {'success': False, 'error': 'Vault name must be at least 3 characters.'},
+            status=400,
+        )
+
+    vault = Vault.objects.create(
+        name=name,
+        description=(data.get('description') or '').strip(),
+        kind=Vault.KIND_STANDARD,
+        owner=request.user,
+        created_by=request.user,
+    )
+    SystemAuditLog.log(
+        category='VAULT', action='VAULT_CREATE', user=request.user,
+        description=f'Created vault "{vault.name}"',
+        ip_address=get_client_ip(request),
+    )
+    return JsonResponse({
+        'success': True,
+        'message': f'Vault "{vault.name}" created.',
+        'vault': _serialize_vault(vault, request.user),
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def delete_vault(request, vault_id):
+    """Soft-delete a STANDARD vault. Owner only; private vaults can't be deleted."""
+    vault = get_object_or_404(Vault, id=vault_id, is_deleted=False)
+    if vault.is_private:
+        return JsonResponse(
+            {'success': False, 'error': 'Private vaults cannot be deleted.'}, status=400)
+    if vault.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the vault owner can delete it.'}, status=403)
+    name = vault.name
+    vault.soft_delete(user=request.user)
+    SystemAuditLog.log(
+        category='VAULT', action='VAULT_DELETE', user=request.user,
+        description=f'Deleted vault "{name}"', ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': f'Vault "{name}" deleted.'})
+
+
+@login_required
+@require_http_methods(["GET"])
+def list_vault_shares(request, vault_id):
+    """List who a vault is shared with. Visible to anyone who can view the vault."""
+    vault = get_object_or_404(Vault, id=vault_id, is_deleted=False)
+    if not vault.can_view(request.user):
+        return JsonResponse({'success': False, 'error': 'Not found.'}, status=404)
+    shares = vault.shares.select_related('shared_with')
+    return JsonResponse({
+        'success': True,
+        'is_private': vault.is_private,
+        'shares': [
+            {'user_id': s.shared_with_id, 'username': s.shared_with.username,
+             'permission': s.permission}
+            for s in shares
+        ],
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def share_vault(request, vault_id):
+    """
+    Share a STANDARD vault with another user at VIEW or EDIT. Owner only.
+    Private vaults can never be shared.
+    """
+    from .models import CustomUser
+    vault = get_object_or_404(Vault, id=vault_id, is_deleted=False)
+    if vault.is_private:
+        return JsonResponse(
+            {'success': False, 'error': 'Private vaults cannot be shared.'}, status=400)
+    if vault.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the vault owner can share it.'}, status=403)
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+
+    username = (data.get('username') or '').strip().lower()
+    permission = data.get('permission', Vault.PERMISSION_VIEW)
+    if permission not in (Vault.PERMISSION_VIEW, Vault.PERMISSION_EDIT):
+        return JsonResponse({'success': False, 'error': 'Invalid permission.'}, status=400)
+
+    target = CustomUser.objects.filter(username=username, is_deleted=False).first()
+    if not target:
+        return JsonResponse({'success': False, 'error': 'User not found.'}, status=404)
+    if target.id == vault.owner_id:
+        return JsonResponse(
+            {'success': False, 'error': 'The vault owner already has full access.'}, status=400)
+
+    share, created = VaultShare.objects.update_or_create(
+        vault=vault, shared_with=target,
+        defaults={'permission': permission, 'created_by': request.user},
+    )
+    SystemAuditLog.log(
+        category='PERMISSION', action='PERMISSION_GRANT', user=request.user,
+        description=f'Shared vault "{vault.name}" with {target.username} ({permission})',
+        ip_address=get_client_ip(request),
+    )
+    return JsonResponse({
+        'success': True,
+        'message': f'Vault shared with {target.username} ({permission}).',
+        'created': created,
+    })
+
+
+@login_required
+@require_http_methods(["POST"])
+def unshare_vault(request, vault_id):
+    """Remove a user's share on a vault. Owner only."""
+    vault = get_object_or_404(Vault, id=vault_id, is_deleted=False)
+    if vault.owner_id != request.user.id and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': 'Only the vault owner can manage shares.'}, status=403)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON data.'}, status=400)
+    user_id = data.get('user_id')
+    deleted, _ = VaultShare.objects.filter(vault=vault, shared_with_id=user_id).delete()
+    if not deleted:
+        return JsonResponse({'success': False, 'error': 'Share not found.'}, status=404)
+    SystemAuditLog.log(
+        category='PERMISSION', action='PERMISSION_REVOKE', user=request.user,
+        description=f'Removed a share on vault "{vault.name}"',
+        ip_address=get_client_ip(request),
+    )
+    return JsonResponse({'success': True, 'message': 'Share removed.'})
 
 
 @login_required

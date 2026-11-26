@@ -8,9 +8,12 @@ from .authentication import (
 )
 from .views import (
     VaultEntryViewSet, CredentialTypeViewSet, dashboard_view, pam_dashboard_view,
-    vault_entries_view, credential_types_view, user_management_view,
+    vault_entries_view, vaults_view, credential_types_view, user_management_view,
     audit_logs_view, api_docs_view, create_vault_entry, update_vault_entry,
-    get_vault_entry, delete_vault_entry, get_users, create_user, update_user, delete_user,
+    get_vault_entry, delete_vault_entry,
+    # Vault (container) management
+    list_vaults, create_vault, delete_vault, list_vault_shares, share_vault, unshare_vault,
+    get_users, create_user, update_user, delete_user,
     get_audit_logs, get_credential_types, create_credential_type, update_credential_type, delete_credential_type,
     # Integration endpoints
     integration_overview, entra_config, entra_test, entra_activity, admin_overview,
@@ -51,6 +54,7 @@ urlpatterns = [
     path('dashboard/', dashboard_view, name='dashboard'),
     path('pam-dashboard/', pam_dashboard_view, name='pam_dashboard'),
     path('vault/', vault_entries_view, name='vault_entries'),
+    path('vaults/', vaults_view, name='vaults'),
     path('credentials/', credential_types_view, name='credential_types'),
     path('service-identities/', service_identities_view, name='service_identities'),
     
@@ -64,7 +68,15 @@ urlpatterns = [
     path('ajax/vault-entry/<int:entry_id>/update/', update_vault_entry, name='ajax_update_vault_entry'),
     path('ajax/vault-entry/<int:entry_id>/get/', get_vault_entry, name='ajax_get_vault_entry'),
     path('ajax/vault-entry/<int:entry_id>/delete/', delete_vault_entry, name='ajax_delete_vault_entry'),
-    
+
+    # AJAX endpoints for vault (container) management
+    path('ajax/vaults/', list_vaults, name='ajax_list_vaults'),
+    path('ajax/vault/create/', create_vault, name='ajax_create_vault'),
+    path('ajax/vault/<int:vault_id>/delete/', delete_vault, name='ajax_delete_vault'),
+    path('ajax/vault/<int:vault_id>/shares/', list_vault_shares, name='ajax_list_vault_shares'),
+    path('ajax/vault/<int:vault_id>/share/', share_vault, name='ajax_share_vault'),
+    path('ajax/vault/<int:vault_id>/unshare/', unshare_vault, name='ajax_unshare_vault'),
+
     # AJAX endpoints for user management
     path('ajax/users/', get_users, name='ajax_get_users'),
     path('ajax/user/create/', create_user, name='ajax_create_user'),

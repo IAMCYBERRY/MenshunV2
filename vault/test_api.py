@@ -562,3 +562,119 @@ class TestVaultScopedAjaxAccess:
         r = self._get(self.priv_entry.id)
         assert r.status_code == 403
         assert 'PrivSecret!1' not in r.content.decode()
+
+
+@pytest.mark.django_db
+class TestVaultManagementEndpoints:
+    """Phase C: create / list / share / unshare vaults + vault-scoped entry create."""
+
+    def setup_method(self):
+        self.client = Client()
+        self.owner = CustomUserFactory(username='vm_owner')
+        self.friend = CustomUserFactory(username='vm_friend')
+        self.stranger = CustomUserFactory(username='vm_stranger')
+        self.credential_type = CredentialTypeFactory()
+
+    def _post(self, name, payload):
+        return self.client.post(
+            reverse(name) if '/' not in name else name,
+            data=json.dumps(payload), content_type='application/json',
+        )
+
+    def test_any_user_can_create_vault(self):
+        self.client.force_login(self.owner)
+        r = self.client.post(reverse('vault:ajax_create_vault'),
+                             data=json.dumps({'name': 'My Team Vault'}),
+                             content_type='application/json')
+        assert r.status_code == 200
+        body = json.loads(r.content)
+        assert body['success'] is True
+        assert Vault.objects.filter(owner=self.owner, kind=Vault.KIND_STANDARD,
+                                    name='My Team Vault').exists()
+
+    def test_create_vault_name_too_short(self):
+        self.client.force_login(self.owner)
+        r = self.client.post(reverse('vault:ajax_create_vault'),
+                             data=json.dumps({'name': 'ab'}),
+                             content_type='application/json')
+        assert r.status_code == 400
+
+    def test_list_vaults_scopes_to_visible(self):
+        self.client.force_login(self.owner)
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Owned')
+        # a vault owned by someone else, not shared -> must not appear
+        Vault.objects.create(owner=self.stranger, kind=Vault.KIND_STANDARD, name='Hidden')
+        r = self.client.get(reverse('vault:ajax_list_vaults'))
+        names = {v['name'] for v in json.loads(r.content)['vaults']}
+        assert 'Owned' in names
+        assert 'Hidden' not in names
+        assert 'Private' in names  # the owner's private vault
+
+    def test_owner_can_share_and_friend_gains_access(self):
+        self.client.force_login(self.owner)
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Shared')
+        r = self.client.post(
+            reverse('vault:ajax_share_vault', kwargs={'vault_id': sv.id}),
+            data=json.dumps({'username': 'vm_friend', 'permission': 'EDIT'}),
+            content_type='application/json')
+        assert r.status_code == 200
+        assert VaultShare.objects.filter(vault=sv, shared_with=self.friend,
+                                         permission='EDIT').exists()
+        assert sv.can_edit(self.friend) is True
+
+    def test_non_owner_cannot_share(self):
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Shared')
+        self.client.force_login(self.stranger)
+        r = self.client.post(
+            reverse('vault:ajax_share_vault', kwargs={'vault_id': sv.id}),
+            data=json.dumps({'username': 'vm_friend', 'permission': 'VIEW'}),
+            content_type='application/json')
+        assert r.status_code == 403
+
+    def test_cannot_share_private_vault(self):
+        priv = Vault.ensure_private_vault(self.owner)
+        self.client.force_login(self.owner)
+        r = self.client.post(
+            reverse('vault:ajax_share_vault', kwargs={'vault_id': priv.id}),
+            data=json.dumps({'username': 'vm_friend', 'permission': 'VIEW'}),
+            content_type='application/json')
+        assert r.status_code == 400
+        assert VaultShare.objects.filter(vault=priv).count() == 0
+
+    def test_unshare(self):
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Shared')
+        VaultShare.objects.create(vault=sv, shared_with=self.friend, permission='VIEW')
+        self.client.force_login(self.owner)
+        r = self.client.post(
+            reverse('vault:ajax_unshare_vault', kwargs={'vault_id': sv.id}),
+            data=json.dumps({'user_id': self.friend.id}),
+            content_type='application/json')
+        assert r.status_code == 200
+        assert not VaultShare.objects.filter(vault=sv, shared_with=self.friend).exists()
+
+    def test_create_entry_into_edit_shared_vault(self):
+        """A friend with EDIT can add an entry to the shared vault."""
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Shared')
+        VaultShare.objects.create(vault=sv, shared_with=self.friend, permission='EDIT')
+        self.client.force_login(self.friend)
+        r = self.client.post(
+            reverse('vault:ajax_create_vault_entry'),
+            data=json.dumps({'name': 'Shared Entry', 'username': 'u',
+                             'password': 'password123', 'credential_type': self.credential_type.id,
+                             'vault': sv.id}),
+            content_type='application/json')
+        assert r.status_code == 200, r.content
+        entry = VaultEntry.objects.get(name='Shared Entry')
+        assert entry.vault_id == sv.id
+
+    def test_create_entry_into_vault_without_access_denied(self):
+        sv = Vault.objects.create(owner=self.owner, kind=Vault.KIND_STANDARD, name='Private to owner')
+        self.client.force_login(self.stranger)
+        r = self.client.post(
+            reverse('vault:ajax_create_vault_entry'),
+            data=json.dumps({'name': 'Sneaky Entry', 'username': 'u',
+                             'password': 'password123', 'credential_type': self.credential_type.id,
+                             'vault': sv.id}),
+            content_type='application/json')
+        assert r.status_code == 403
+        assert not VaultEntry.objects.filter(name='Sneaky Entry').exists()
