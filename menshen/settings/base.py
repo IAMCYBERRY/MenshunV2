@@ -146,6 +146,9 @@ AUTH_USER_MODEL = 'vault.CustomUser'
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # Lets the browsable API ("API Browser") recognize the logged-in session
+        # user (so the per-user gate works). JWT clients are unaffected.
+        'rest_framework.authentication.SessionAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -157,6 +160,12 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+    # JSON always; the browsable API ("API Browser") is gated per-user so only
+    # Super Admins and admin-activated users get the interactive interface.
+    'DEFAULT_RENDERER_CLASSES': [
+        'rest_framework.renderers.JSONRenderer',
+        'vault.renderers.GatedBrowsableAPIRenderer',
+    ],
 }
 
 # SimpleJWT settings

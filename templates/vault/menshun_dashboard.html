@@ -594,10 +594,16 @@
                 </div>
 
                 <!-- Status -->
-                <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm); margin-top: var(--space-sm);">
-                    <input type="checkbox" name="is_active" checked style="accent-color: var(--electric-blue);">
-                    <span style="color: var(--pure-white); font-weight: 500;">Active user</span>
-                </label>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-sm); margin-top: var(--space-sm);">
+                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);">
+                        <input type="checkbox" name="is_active" checked style="accent-color: var(--electric-blue);">
+                        <span style="color: var(--pure-white); font-weight: 500;">Active user</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);" title="Grant access to the developer API Browser (/api/)">
+                        <input type="checkbox" name="api_browser_enabled" style="accent-color: var(--amber-yellow);">
+                        <span style="color: var(--pure-white); font-weight: 500;">API Browser access</span>
+                    </label>
+                </div>
 
                 <div style="display: flex; gap: var(--space-md); margin-top: var(--space-xl);">
                     <button type="submit" class="btn btn-primary" style="flex: 1;">
@@ -723,10 +729,16 @@
                     </div>
                 </div>
 
-                <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm); margin-top: var(--space-sm);">
-                    <input type="checkbox" name="is_active" id="editUserIsActive" style="accent-color: var(--electric-blue);">
-                    <span style="color: var(--pure-white); font-weight: 500;">Active user</span>
-                </label>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-sm); margin-top: var(--space-sm);">
+                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);">
+                        <input type="checkbox" name="is_active" id="editUserIsActive" style="accent-color: var(--electric-blue);">
+                        <span style="color: var(--pure-white); font-weight: 500;">Active user</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: var(--space-xs); cursor: pointer; padding: var(--space-sm); background: rgba(71, 85, 105, 0.3); border-radius: var(--radius-sm);" title="Grant access to the developer API Browser (/api/)">
+                        <input type="checkbox" name="api_browser_enabled" id="editUserApiBrowser" style="accent-color: var(--amber-yellow);">
+                        <span style="color: var(--pure-white); font-weight: 500;">API Browser access</span>
+                    </label>
+                </div>
 
                 <div style="display: flex; gap: var(--space-md); margin-top: var(--space-xl);">
                     <button type="submit" class="btn btn-primary" style="flex: 1;">
@@ -1647,6 +1659,7 @@
         // User type radios (Super Admin == is_superuser).
         document.getElementById('editTypeSuper').checked = !!user.is_superuser;
         document.getElementById('editTypeStandard').checked = !user.is_superuser;
+        document.getElementById('editUserApiBrowser').checked = !!user.api_browser_enabled;
 
         // Org attributes — load option lists, then preselect.
         loadDepartmentsInto('editUserDepartment', user.department_id);
@@ -1716,6 +1729,7 @@
             org_role: formData.get('org_role') || 'STANDARD',
             department_id: formData.get('department_id') ? parseInt(formData.get('department_id')) : null,
             manager_username: formData.get('manager_username') || '',
+            api_browser_enabled: formData.get('api_browser_enabled') === 'on',
             groups: Array.from(formData.getAll('groups')).map(id => parseInt(id))
         };
 
@@ -1760,6 +1774,7 @@
             org_role: formData.get('org_role') || 'STANDARD',
             department_id: formData.get('department_id') ? parseInt(formData.get('department_id')) : null,
             manager_username: formData.get('manager_username') || '',
+            api_browser_enabled: formData.get('api_browser_enabled') === 'on',
             groups: Array.from(formData.getAll('groups')).map(id => parseInt(id))
         };
         

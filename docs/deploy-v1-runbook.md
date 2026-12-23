@@ -62,4 +62,4 @@ make deploy
   `~/opt/menshun/ssl/`.
 - Known migrations in v1.0.0 beyond the prior install: `0011` (seed credential
   types), `0012`/`0013` (vault model + backfill), `0014` (collections + user org
-  attrs), `0015` (vault FK required), `0016` (audit action choices).
+  attrs), `0015` (vault FK required), `0016` (audit action choices), `0017` (API Browser per-user flag).

@@ -927,3 +927,58 @@ class TestCloudAdminsFilter:
         accounts = body.get('accounts', [])
         assert len(accounts) == 1
         assert 'svc_admin@contoso.com' in json.dumps(accounts)
+
+
+@pytest.mark.django_db
+class TestApiBrowserGate:
+    """API Browser (DRF browsable API) is gated per-user; admins activate it."""
+
+    def setup_method(self):
+        self.client = Client()
+        self.admin = CustomUserFactory(username='ab_admin', is_superuser=True, is_staff=True)
+        self.plain = CustomUserFactory(username='ab_plain')          # not enabled
+        self.granted = CustomUserFactory(username='ab_granted', api_browser_enabled=True)
+
+    def test_can_use_api_browser_property(self):
+        assert self.admin.can_use_api_browser is True       # superuser always
+        assert self.granted.can_use_api_browser is True     # flag on
+        assert self.plain.can_use_api_browser is False
+
+    def _browse(self, user):
+        self.client.force_login(user)
+        return self.client.get('/api/', HTTP_ACCEPT='text/html')
+
+    def test_non_enabled_user_denied_browsable_api(self):
+        r = self._browse(self.plain)
+        assert b'API Browser not enabled' in r.content
+
+    def test_admin_gets_browsable_api(self):
+        r = self._browse(self.admin)
+        assert b'API Browser not enabled' not in r.content
+
+    def test_granted_user_gets_browsable_api(self):
+        r = self._browse(self.granted)
+        assert b'API Browser not enabled' not in r.content
+
+    def test_json_api_unaffected_by_flag(self):
+        # A user with a vault group but WITHOUT the browser flag still gets JSON:
+        # the flag only gates the browsable HTML, not programmatic access.
+        from rest_framework.test import APIClient
+        from rest_framework_simplejwt.tokens import RefreshToken
+        grp = Group.objects.create(name='Vault Viewer')
+        self.plain.groups.add(grp)
+        assert self.plain.api_browser_enabled is False
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(self.plain).access_token}')
+        r = c.get('/api/vault-entries/')
+        assert r.status_code == 200  # JSON works despite the browser flag being off
+
+    def test_admin_can_grant_and_revoke_via_update_user(self):
+        self.client.force_login(self.admin)
+        url = reverse('vault:ajax_update_user', kwargs={'user_id': self.plain.id})
+        self.client.post(url, data=json.dumps({'api_browser_enabled': True, 'email': self.plain.email, 'is_active': True}),
+                         content_type='application/json')
+        self.plain.refresh_from_db(); assert self.plain.api_browser_enabled is True
+        self.client.post(url, data=json.dumps({'api_browser_enabled': False, 'email': self.plain.email, 'is_active': True}),
+                         content_type='application/json')
+        self.plain.refresh_from_db(); assert self.plain.api_browser_enabled is False

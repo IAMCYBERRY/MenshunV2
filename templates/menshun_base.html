@@ -706,15 +706,18 @@
                 </div>
                 {% endif %}
                 
-                <!-- API & Tools -->
+                <!-- API & Tools (admins + users granted API Browser access) -->
+                {% if user.is_superuser or user.api_browser_enabled or user.is_staff %}
                 <div class="nav-section">
                     <div class="nav-section-title">Developer</div>
+                    {% if user.is_superuser or user.api_browser_enabled %}
                     <div class="nav-item">
                         <a href="/api/" class="nav-link" target="_blank">
                             <i class="ph ph-code"></i>
                             API Browser
                         </a>
                     </div>
+                    {% endif %}
                     {% if user.is_staff %}
                     <div class="nav-item">
                         <a href="{% url 'vault:api_docs' %}" class="nav-link">
@@ -724,6 +727,7 @@
                     </div>
                     {% endif %}
                 </div>
+                {% endif %}
             </div>
             
             <!-- User Profile Section -->

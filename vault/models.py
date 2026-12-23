@@ -58,6 +58,9 @@ class CustomUser(AbstractUser):
         'self', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='reports'
     )
+    # Grants access to the DRF browsable API ("API Browser"). Off by default;
+    # an admin activates it per user. Super Admins always have access.
+    api_browser_enabled = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     is_deleted = models.BooleanField(default=False)
@@ -68,6 +71,11 @@ class CustomUser(AbstractUser):
     @property
     def can_create_department_collection(self):
         return self.is_superuser or self.org_role in (self.ORG_MANAGER, self.ORG_DIRECTOR)
+
+    @property
+    def can_use_api_browser(self):
+        """Super Admins always; others only if an admin activated it for them."""
+        return bool(self.is_superuser or self.api_browser_enabled)
 
     def save(self, *args, **kwargs):
         # Normalize to lowercase so the DB's unique constraint on username

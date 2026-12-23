@@ -1246,6 +1246,7 @@ def get_users(request):
                 'department': user.department.name if user.department_id else None,
                 'manager_id': user.manager_id,
                 'manager': user.manager.username if user.manager_id else None,
+                'api_browser_enabled': user.api_browser_enabled,
                 'groups': [group.name for group in user.groups.all()],
                 'created_at': user.created_at.isoformat() if user.created_at else None,
                 'last_login': user.last_login.isoformat() if user.last_login else None,
@@ -1339,6 +1340,8 @@ def create_user(request):
         elif mgr_username:
             user.manager = CustomUser.objects.filter(
                 username__iexact=mgr_username, is_deleted=False).first()
+        if 'api_browser_enabled' in data:
+            user.api_browser_enabled = bool(data.get('api_browser_enabled'))
         user.save()
 
         # Add user to groups
@@ -1446,6 +1449,8 @@ def update_user(request, user_id):
                     username__iexact=mgr_username, is_deleted=False).first()
             # Guard against a user being set as their own manager.
             user.manager = resolved if (resolved and resolved.id != user.id) else None
+        if 'api_browser_enabled' in data:
+            user.api_browser_enabled = bool(data.get('api_browser_enabled'))
 
         # Update password if provided
         if data.get('password'):
