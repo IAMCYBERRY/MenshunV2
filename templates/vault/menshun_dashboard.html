@@ -470,6 +470,10 @@
                         <i class="ph ph-user-plus"></i>
                         Add User
                     </button>
+                    <button type="button" class="btn btn-secondary" onclick="openCreateCloudAdmin()" title="Provision a privileged admin account in Microsoft Entra">
+                        <i class="ph ph-cloud"></i>
+                        Create Cloud Admin
+                    </button>
                     <button onclick="closeUserManagementModal()" style="background: none; border: none; color: var(--slate-muted); font-size: 20px; cursor: pointer; padding: 4px;">
                         <i class="ph ph-x"></i>
                     </button>
@@ -3536,8 +3540,29 @@
     }
     
     function openEntraUserCreate() {
-        showNotification('Entra user creation feature coming soon!', 'info');
+        // The working create-admin path is the Entra user lookup -> create admin flow.
+        openEntraUserLookup();
     }
+
+    // Launch cloud-admin creation from the User Management screen. Cloud admins
+    // are provisioned in Microsoft Entra, so this requires the Entra integration
+    // to be configured first; otherwise send the user to Integrations to set it up.
+    function openCreateCloudAdmin() {
+        fetch('/ajax/entra-config/')
+            .then(r => r.json())
+            .then(d => {
+                const c = (d && d.config) || {};
+                if (c.tenant_id && c.client_id) {
+                    if (typeof closeUserManagementModal === 'function') closeUserManagementModal();
+                    openEntraUserLookup();
+                } else {
+                    showNotification('Connect Microsoft Entra first (Integrations → Entra) to create cloud admin accounts.', 'info');
+                    if (typeof openIntegrationsModal === 'function') openIntegrationsModal();
+                }
+            })
+            .catch(() => showNotification('Could not check Entra configuration.', 'error'));
+    }
+    window.openCreateCloudAdmin = openCreateCloudAdmin;
     
     function openEntraRoleAssignment() {
         showNotification('Entra role assignment feature coming soon!', 'info');
