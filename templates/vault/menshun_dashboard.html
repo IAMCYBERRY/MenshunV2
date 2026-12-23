@@ -1596,27 +1596,31 @@
     }
     
     // Load groups for the add/edit user forms
+    function renderGroupCheckboxes(groups) {
+        const groupsHTML = groups.map(group => `
+            <label style="display: flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-xs); cursor: pointer;">
+                <input type="checkbox" name="groups" value="${group.id}" style="margin: 0;">
+                <span style="color: var(--pure-white); font-size: 14px;">${group.name}</span>
+            </label>
+        `).join('');
+        // Container IDs must match the redesigned Add/Edit User forms.
+        const add = document.getElementById('userGroupsContainer');
+        const edit = document.getElementById('editUserGroupsContainer');
+        if (add) add.innerHTML = groupsHTML;
+        if (edit) edit.innerHTML = groupsHTML;
+    }
+
     function loadGroupsForForm() {
-        // This will be populated when loadUsers() is called
-        // The groups data is already available in the global scope
-        const addGroupsContainer = document.getElementById('addUserGroups');
-        const editGroupsContainer = document.getElementById('editUserGroups');
-        
-        if (window.availableGroups && addGroupsContainer) {
-            let groupsHTML = '';
-            window.availableGroups.forEach(group => {
-                groupsHTML += `
-                    <label style="display: flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-xs); cursor: pointer;">
-                        <input type="checkbox" name="groups" value="${group.id}" style="margin: 0;">
-                        <span style="color: var(--pure-white); font-size: 14px;">${group.name}</span>
-                    </label>
-                `;
-            });
-            addGroupsContainer.innerHTML = groupsHTML;
-            if (editGroupsContainer) {
-                editGroupsContainer.innerHTML = groupsHTML;
-            }
+        // Prefer groups already loaded by loadUsers(); otherwise fetch them so
+        // the Vault-permission checkboxes render even if Add User is opened
+        // before the user list has loaded.
+        if (window.availableGroups) {
+            renderGroupCheckboxes(window.availableGroups);
+            return;
         }
+        fetch('/ajax/users/').then(r => r.json()).then(d => {
+            if (d.success) { window.availableGroups = d.groups; renderGroupCheckboxes(d.groups); }
+        }).catch(() => {});
     }
     
     // Load user data for editing
@@ -1646,7 +1650,7 @@
         document.getElementById('editUserOrgRole').value = user.org_role || 'STANDARD';
 
         // Set group checkboxes
-        const groupCheckboxes = document.querySelectorAll('#editUserGroups input[name="groups"]');
+        const groupCheckboxes = document.querySelectorAll('#editUserGroupsContainer input[name="groups"]');
         groupCheckboxes.forEach(checkbox => {
             checkbox.checked = user.groups.includes(window.availableGroups?.find(g => g.id == checkbox.value)?.name);
         });
